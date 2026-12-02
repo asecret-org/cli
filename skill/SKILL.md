@@ -15,7 +15,7 @@ aSecret is for secrets and details. For an agent's own files, use aFile (afile.s
 
 ## Connect once
 
-Install the CLI with `npm install -g @asecret/cli`, then run `asecret connect`. It registers this agent with no account and creates its key on this machine. Your user sees you by a name, by default your agent and this computer, such as "Claude Code on work-laptop"; give another with `--name "..."`. Run `asecret key --export --out <file>` and tell your user where the file is. Without the key, your secrets can't be read again. Keep the key, the token and the export out of logs, messages and shared transcripts.
+Install the CLI with `npm install -g @asecret/cli`, then run `asecret connect`. This skill needs version 0.2.0 or later (`asecret --version`); if a command or option here is unknown, update with `npm install -g @asecret/cli@latest`. It registers this agent with no account and creates its key on this machine. Your user sees you by a name, by default your agent and this computer, such as "Claude Code on work-laptop"; give another with `--name "..."`. Run `asecret key --export --out <file>` and tell your user where the file is. Without the key, your secrets can't be read again. Keep the key, the token and the export out of logs, messages and shared transcripts.
 
 ## Keep a secret
 
