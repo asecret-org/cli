@@ -22,10 +22,10 @@ export function saveLinkTypes(info) {
 export function instructionsForProvider(origin, discovery) {
   if (origin === undefined)
     return [
-      'If I want to set up several details, invite me to open My details and choose Set up private details. Let me skip and continue our conversation.',
-      'When a task needs a private detail, ask whether I want to save it in aSecret. Tell me which detail the task needs and why. I can open aSecret on my phone or computer, choose My details and add the detail.',
-      'Keep private values, documents, recovery keys and merchant setup links out of our chat. Wait for me to tell you when I am done. Saving a detail gives no permission to send it, log into an account or make a purchase.',
-      'If you need to use a detail, ask me to complete the step privately or show me a separate approval from a server tool I have connected. If I decline, stop that step.',
+      'If I want to set up several details, invite me to open My details at asecret.sh and add them. Let me skip and continue our conversation.',
+      'When a task needs a private detail, ask whether I want to save it in aSecret. Tell me which detail the task needs and why. I add it at asecret.sh, in My details.',
+      'If a task needs to use one of my details, such as my address for a checkout form, ask with asecret ask <type> --use and tell me why. I choose which one to share at asecret.sh. You get it as one of your secrets: use it only inside a command with asecret run, never print it, and never put it in our chat.',
+      'Keep private values, documents, recovery keys and merchant setup links out of our chat. Wait for me to tell you when I am done. Saving or sharing a detail gives no permission to log into an account or make a purchase. If I decline, stop that step.',
     ].join('\n\n');
   const types = saveLinkTypes(discovery);
   if (!types.length && !discovery.private_form_url && !discovery.owner_setup_url)
@@ -54,9 +54,6 @@ export function instructionsForProvider(origin, discovery) {
     discovery.private_form_url &&
       discovery.profiles.includes('document-upload-form') &&
       'If a website needs a document, ask me to choose and send it from aSecret. Keep file names and attachments out of this chat.',
-    discovery.private_form_url &&
-      'For a website form, tell me the website and why it needs the fields. I choose the form in aSecret and decide whether to send it. Wait for me to tell you the outcome. Offer this link unchanged.\n' +
-        discovery.private_form_url,
     'Saving a detail gives no permission to send it, log into an account or make a purchase. If I decline or the server cannot do the next step, leave that step pending.',
   ]
     .filter(Boolean)

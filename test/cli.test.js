@@ -242,8 +242,8 @@ test("link prints a code for asecret.sh, waits for the person, then gives them t
   Object.assign(api.person, { decision: "approved", recoveryKey: recovery.public });
   const linked = await cli(["link"]);
   assert.equal(linked.code, 0, linked.stderr);
-  assert.match(linked.stdout, /Open this address and approve this agent, signed in to aSecret:\nhttps:\/\/asecret\.sh\/link\/([2-9A-HJKMNP-Z]{8})\nIt shows the code [2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}\./);
-  assert.match(linked.stdout, /Linked to your person on asecret\.sh\.\nYour person can now recover this agent's secrets\./);
+  assert.match(linked.stdout, /Show your person this address\. They open it, signed in to aSecret, and approve this agent:\nhttps:\/\/asecret\.sh\/link\/([2-9A-HJKMNP-Z]{8})\nIt shows the code [2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}\./);
+  assert.match(linked.stdout, /Linked to your person on asecret\.sh\.\nYour person can see this agent's secrets by name, and recover them\./);
   // Only the person's recovery key opens it, and inside are this agent's keys.
   const opened = await core.itemKeyOf({ wrap: "receive", wrapped_key: agent().escrow }, { receivePrivate: recovery.private, receivePublic: recovery.public });
   assert.deepEqual(JSON.parse(new TextDecoder().decode(opened)), saved.keys);
@@ -263,7 +263,7 @@ test("a person who turns on recovery later gets the key on the agent's next comm
   api.person.decision = "approved";
   const linked = await cli(["link"]);
   assert.equal(linked.code, 0, linked.stderr);
-  assert.match(linked.stdout, /To recover them too, they turn on agent recovery there/);
+  assert.match(linked.stdout, /To see their names and recover them, they turn on agent recovery there/);
   assert.match((await cli(["me"])).stdout, /Recovery\s+off \(your person turns it on at asecret\.sh\)/);
   api.person.recoveryKey = (await core.newReceiveKeys()).public;
   // A failure never fails the command; it is only mentioned, on stderr.
@@ -306,9 +306,9 @@ test("linked on asecret.sh, ask goes through the agent API; the person answers t
   assert.match((await cli(["cancel", setup.request_id])).stdout, /Canceled\./);
   const card = await cli(["ask", "payment_method"]);
   assert.equal(card.code, 2);
-  assert.match(card.stderr, /asecret\.sh doesn't take payment methods yet/);
+  assert.match(card.stderr, /asecret\.sh doesn't take payment methods\./);
   const order = await cli(["ask", "address", "--to", "shop", "--order", "1"]);
-  assert.match(order.stderr, /asecret\.sh doesn't take deliveries to merchants yet/);
+  assert.match(order.stderr, /asecret\.sh doesn't take deliveries to merchants\./);
   assert.equal(api.requests.filter((r) => r.path === "/v1/requests").length, 2);
 });
 
@@ -324,16 +324,90 @@ test("the MCP server's ask tools go through asecret.sh once linked there", async
   assert.equal(made.state, "awaiting_owner");
   api.person.answer = "confirmed";
   assert.deepEqual(JSON.parse((await tool("check_request", { request_id: made.request_id })).content[0].text).result, { detail_status: "saved" });
-  assert.match((await tool("request_save", { detail_type: "payment_method" })).content[0].text, /asecret\.sh doesn't take payment methods yet/);
+  assert.match((await tool("request_save", { detail_type: "payment_method" })).content[0].text, /asecret\.sh doesn't take payment methods\./);
 });
 
-test("asks on asecret.sh need this agent connected first", async () => {
+test("a shared card needs a reason, and is gone after the one command that uses it", async () => {
+  const api = fakeApi({ personLink: true });
+  const dir = await home();
+  const io = { fetch: api.fetch, home: dir, env: { ASECRET_POLL_MS: "1" } };
+  const card = { name: "Noa Levi", number: "4242424242424242", expiry: "12/29", cvc: "123", postal_code: "12345" };
+  api.person.decision = "approved";
+  api.person.share = async (/** @type {any} */ ask) =>
+    core.sealToReceiveKey(ask.public_key, new TextEncoder().encode(JSON.stringify({ type: "card", label: "Virtual card", value: card })));
+  const reasonless = await run(["ask", "card", "--use"], io);
+  assert.equal(reasonless.code, 2);
+  assert.match(reasonless.stderr, /Say what you are buying, and where/);
+  const used = await run(["ask", "card", "--use", "--for", "pay for order 1846 at shop.example, $42"], io);
+  assert.equal(used.code, 0, used.stderr);
+  assert.match(used.stdout, /It's kept as the secret CARD\./);
+  assert.match(used.stdout, /It's for one command/);
+  assert.doesNotMatch(used.stdout + used.stderr, /4242424242424242/);
+  /** @type {Record<string, string>} */
+  let seen = {};
+  const paid = await run(["run", "--secret", "CARD", "--", "pay"], {
+    ...io,
+    spawn: async (/** @type {string} */ _c, /** @type {string[]} */ _a, /** @type {Record<string, string>} */ env) => {
+      seen = env;
+      return 0;
+    },
+  });
+  assert.equal(paid.code, 0, paid.stderr);
+  assert.equal(seen.CARD_NUMBER, card.number);
+  assert.equal(seen.CARD_CVC, "123");
+  assert.match(paid.stderr, /CARD was for one command, so it's deleted now\./);
+  assert.match((await run(["list"], io)).stdout, /No secrets yet\./);
+});
+
+test("before connecting, ask prints the public save link at once, and registers nothing", async () => {
   const api = fakeApi({ personLink: true });
   const dir = await home();
   const asked = await run(["ask", "email"], { fetch: api.fetch, home: dir });
-  assert.equal(asked.code, 1);
-  assert.match(asked.stderr, /not connected to aSecret yet/);
-  assert.equal(api.requests.filter((r) => r.path === "/v1/requests").length, 0);
+  assert.equal(asked.code, 0, asked.stderr);
+  assert.match(asked.stdout, /^https:\/\/asecret\.sh\/details\/save\/email\n/);
+  assert.match(asked.stdout, /asecret ask email --use/);
+  assert.equal(api.requests.filter((r) => r.path === "/v1/requests" || r.path === "/v1/agents").length, 0);
+});
+
+test("ask --use links first, then the shared detail arrives sealed to this agent and becomes a secret", async () => {
+  const api = fakeApi({ personLink: true });
+  const dir = await home();
+  const cli = (/** @type {string[]} */ argv) => run(argv, { fetch: api.fetch, home: dir, env: { ASECRET_POLL_MS: "1" } });
+  const address = { street: "1 Test Street", city: "Testville", region: "", postal_code: "12345", country: "US" };
+  // At asecret.sh the person approves the code, then shares their address, sealed in their browser
+  // to the key the agent sent with the ask.
+  api.person.decision = "approved";
+  api.person.share = async (/** @type {any} */ ask) =>
+    core.sealToReceiveKey(ask.public_key, new TextEncoder().encode(JSON.stringify({ type: "postal_address", label: "Home", value: address })));
+  const used = await cli(["ask", "postal_address", "--use", "--for", "fill in the checkout at shop.example"]);
+  assert.equal(used.code, 0, used.stderr);
+  assert.match(used.stdout, /\/link\/[2-9A-HJKMNP-Z]{8}/);
+  assert.match(used.stdout, /Your person shared their postal address\. It's kept as the secret POSTAL_ADDRESS\./);
+  assert.match(used.stdout, /POSTAL_ADDRESS_STREET, POSTAL_ADDRESS_CITY, POSTAL_ADDRESS_POSTAL_CODE, POSTAL_ADDRESS_COUNTRY/);
+  assert.doesNotMatch(used.stdout + used.stderr, /1 Test Street|Testville/);
+  const made = api.requests.find((r) => r.path === "/v1/requests" && r.method === "POST");
+  assert.equal(made?.body.operation, "details.share");
+  assert.equal(made?.body.purpose, "fill in the checkout at shop.example");
+  // The sealed copy is gone once received, and so is the ask's key on this machine.
+  assert.ok(api.requests.some((r) => /\/received$/.test(r.path)));
+  const remembered = JSON.parse(await readFile(join(dir, "config", "asks.json"), "utf8"));
+  assert.equal(Object.values(remembered).flat()[0].share.private, undefined);
+  // The agent uses it without seeing it: the command gets the whole detail and each part.
+  /** @type {Record<string, string>} */
+  let seen = {};
+  const ran = await run(["run", "--secret", "POSTAL_ADDRESS", "--", "fill"], {
+    fetch: api.fetch,
+    home: dir,
+    spawn: async (/** @type {string} */ _c, /** @type {string[]} */ _a, /** @type {Record<string, string>} */ env) => {
+      seen = env;
+      return 0;
+    },
+  });
+  assert.equal(ran.code, 0, ran.stderr);
+  assert.deepEqual(JSON.parse(seen.POSTAL_ADDRESS), address);
+  assert.equal(seen.POSTAL_ADDRESS_CITY, "Testville");
+  assert.equal(seen.POSTAL_ADDRESS_REGION, undefined);
+  assert.doesNotMatch(ran.stdout + ran.stderr, /Testville/);
 });
 
 test("a declined code says so and links nothing", async () => {

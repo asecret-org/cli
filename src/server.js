@@ -75,7 +75,7 @@ export async function unpair(origin, file, send) {
 
 // Asks this agent started, so `asks` can list them: the API reads one ask at a time.
 
-/** @typedef {{ id: string, what: string, operation: string, recipient?: string, order_id?: string, review_url?: string, created_at: string, expires_at?: string, state?: string }} Ask */
+/** @typedef {{ id: string, what: string, operation: string, recipient?: string, order_id?: string, review_url?: string, created_at: string, expires_at?: string, state?: string, share?: { name: string, public: string, private?: string } }} Ask */
 
 /** @param {string} file @returns {Promise<Record<string, Ask[]>>} */
 async function readAsks(file) {
@@ -100,6 +100,17 @@ export async function rememberAsk(file, origin, ask) {
   const temporary = `${file}.${process.pid}.tmp`;
   await writeFile(temporary, `${JSON.stringify(all, null, 2)}\n`, { mode: 0o600 });
   await rename(temporary, file);
+}
+
+/**
+ * Forget the key a share ask was made with, once its detail is kept as a secret: the sealed copy is
+ * gone, so the key opens nothing anymore. @param {string} file @param {string} origin @param {string} id
+ */
+export async function forgetShareKey(file, origin, id) {
+  const known = (await asksAt(file, origin)).find((ask) => ask.id === id);
+  if (!known?.share) return;
+  const { private: _gone, ...share } = known.share;
+  await rememberAsk(file, origin, { ...known, share });
 }
 
 /** What the receipt check needs to know about an ask. @param {Ask | undefined} ask */
@@ -137,6 +148,7 @@ export function describe(view, ask) {
       if (result.order_status) return `Order ${result.order_id}: ${String(result.order_status).replaceAll("_", " ")}.`;
       if (result.owner_status === "ready") return "Your person finished setting up their details.";
       if (result.detail_status === "saved") return "Your person saved it in aSecret.";
+      if (result.detail_status === "shared") return "Your person shared it with this agent.";
       return "Done.";
     case "declined":
       return "Your person declined.";
@@ -192,13 +204,16 @@ export async function startAsk(server, what, opts) {
  */
 export function hostedServer(client) {
   const elsewhere = (/** @type {string} */ what) =>
-    new UsageError(`asecret.sh doesn't take ${what} yet. Your person's own aSecret server does: --server <origin>.`);
+    new UsageError(`asecret.sh doesn't take ${what}. Your person's own aSecret server does: --server <origin>.`);
   return {
     /** @param {{ idempotencyKey: string }} options */
     requestSetup: async ({ idempotencyKey }) => client.ask({ operation: "details.request_setup" }, idempotencyKey),
     /** @param {{ detailType: string, idempotencyKey: string }} options */
     requestSave: async ({ detailType, idempotencyKey }) => {
-      if (detailType === "payment_method") throw elsewhere("payment methods");
+      if (detailType === "payment_method")
+        throw new UsageError(
+          'asecret.sh doesn\'t take payment methods. To pay for one purchase, ask for a card: asecret ask card --use --for "what, where, how much". Or use your person\'s own aSecret server: --server <origin>.',
+        );
       return client.ask({ operation: "details.save", detail_type: detailType }, idempotencyKey);
     },
     requestAddress: async () => {
@@ -222,7 +237,8 @@ export function hostedServer(client) {
 export function hostedLink(info, what) {
   const site = new URL(info.link_url).origin;
   if (what === "setup") return `${site}/details`;
-  if (what === "payment_method") throw new UsageError("asecret.sh doesn't take payment methods yet. Your person's own aSecret server does: --server <origin>.");
+  if (what === "payment_method")
+    throw new UsageError('asecret.sh doesn\'t take payment methods. To pay for one purchase, ask for a card: asecret ask card --use --for "what, where, how much".');
   if (what === "address" || what === "order-status" || what === "form")
     throw new UsageError(`ask ${what} needs your person's own aSecret server: --server <origin>.`);
   return `${site}/details/save/${what}`;

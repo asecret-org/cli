@@ -4,7 +4,7 @@
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { constants, homedir } from "node:os";
+import { constants, homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { ApiError, createClient, DEFAULT_API, DEFAULT_WEB, NotConnected } from "./api.js";
@@ -43,6 +43,12 @@ const AGENT_NAMES = /** @type {Record<string, string>} */ ({
   "claude-code": "Claude Code", codex: "Codex", cursor: "Cursor", "gemini-cli": "Gemini CLI", antigravity: "Antigravity",
   augment: "Augment", opencode: "OpenCode", replit: "Replit Agent", "github-copilot": "GitHub Copilot",
 });
+
+/** "Claude Code on dvir-mac": how a new agent appears to its person, at most 60 characters. @param {string} agent */
+export function defaultName(agent) {
+  const host = hostname().replace(/\.(local|lan|home)$/i, "").slice(0, 40);
+  return (host ? `${agent} on ${host}` : agent).slice(0, 60);
+}
 
 /**
  * The agent running this CLI, if one is, from the variables agents set.
@@ -247,10 +253,13 @@ export async function main(argv, io = {}) {
           child.on("exit", (code, signal) => resolve(code ?? (signal ? 128 + (constants.signals[signal] ?? 1) : 1)));
         })),
     credentials,
-    async connect({ primary = false } = {}) {
+    async connect({ primary = false, name = defaultName(ctx.agentName) } = {}) {
       const keys = newKeys();
       const result = await createClient({ base: api, userAgent: agentName, fetch: send }).register();
       await remember({ agent_id: result.agent_id, token: result.token, keys, connected_at: new Date().toISOString() });
+      // The name its person sees instead of its id. A server without names (a self-hosted one) says
+      // no, and the agent goes on without one.
+      if (name) await createClient({ base: api, token: result.token, userAgent: agentName, fetch: send }).rename(name).catch(() => null);
       const say = primary && !ctx.json ? ctx.out : (/** @type {string} */ line) => write(stderr, line);
       say(c.green(`Connected this agent to aSecret. Agent ${clean(result.agent_id)}.`));
       say(c.dim(`The token and key are saved in ${tilde(file)}, readable only by you.`));
@@ -348,7 +357,7 @@ export async function main(argv, io = {}) {
  *   confirm: (question: string, preferYes: boolean) => Promise<void>,
  *   spawn: (command: string, args: string[], env: Record<string, string>) => Promise<number>,
  *   credentials: () => Promise<any>,
- *   connect: (options?: { primary?: boolean }) => Promise<any>,
+ *   connect: (options?: { primary?: boolean, name?: string | null }) => Promise<any>,
  *   restore: (path: string) => Promise<any>,
  *   saveServer: (origin: string | undefined) => Promise<void>,
  *   forget: () => Promise<boolean>,
@@ -407,7 +416,7 @@ function report(ctx, stderr, error, command) {
     // What the API says to do next, except for a token it refused: the CLI says that its own way.
     if (error.next && error.status !== 401) say(clean(error.next));
     if (error.status === 401) {
-      say(`aSecret did not accept the token from ${ctx.tokenSource ?? "this machine"}. If it was revoked, the person this agent is linked to can check in aSecret.`);
+      say(`aSecret did not accept the token from ${ctx.tokenSource ?? "this machine"}. If it was replaced on another machine (asecret token --rotate), restore this one from a key exported after that: asecret connect --restore <file>. If it was revoked, the person this agent is linked to can check in aSecret.`);
       say(c.dim("Connecting again would make a separate agent with empty storage, so it is not a fix."));
     }
     if (error.retryAfter) {

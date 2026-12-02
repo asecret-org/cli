@@ -100,11 +100,11 @@ export function size(bytes) {
 /**
  * Seal and store a new secret.
  * @param {import("./api.js").Client} client @param {Keys} keys
- * @param {{ name: string, bytes: Uint8Array, key?: string }} input
+ * @param {{ name: string, bytes: Uint8Array, key?: string, type?: string, note?: string }} input
  */
-export async function saveSecret(client, keys, { name, bytes, key }) {
+export async function saveSecret(client, keys, { name, bytes, key, type = "text/plain", note = "" }) {
   /** @type {Meta} */
-  const meta = { name, kind: "secret", type: "text/plain", size: bytes.length, sha256: await core.sha256Hex(bytes), tags: [], note: "" };
+  const meta = { name, kind: "secret", type, size: bytes.length, sha256: await core.sha256Hex(bytes), tags: [], note };
   const sealed = await core.sealItem(keys.agentKey, meta, bytes);
   const item = await client.createItem({ wrap: sealed.wrap, wrapped_key: sealed.wrapped_key, meta: sealed.meta }, sealed.content, key);
   return { item, meta };
@@ -116,7 +116,8 @@ export async function readSecret(client, entry, version) {
   let meta = entry.meta;
   if (version !== undefined && version !== entry.item.version) {
     const old = (await client.versions(entry.item.id)).data.find((/** @type {any} */ v) => v.version === version);
-    if (!old) throw new UsageError(`Version ${version} is gone. Earlier versions are kept for 30 days.`);
+    if (!old && version > entry.item.version) throw new UsageError(`There's no version ${version} yet: the latest is ${entry.item.version}.`);
+    if (!old) throw new UsageError(`Version ${version} isn't kept anymore: a replaced version stays 30 days. See what's kept: asecret list ${entry.meta.name}`);
     meta = await core.openMeta(entry.itemKey, old.meta);
   }
   const bytes = await core.openContent(entry.itemKey, await client.content(entry.item.id, version));
@@ -126,12 +127,12 @@ export async function readSecret(client, entry, version) {
 
 /**
  * Save a new value for a secret. It keeps its key; the value before is kept for 30 days.
- * @param {import("./api.js").Client} client @param {Opened} entry @param {{ bytes: Uint8Array, etag: string }} change
+ * @param {import("./api.js").Client} client @param {Opened} entry @param {{ bytes: Uint8Array, etag: string, type?: string, note?: string }} change
  */
-export async function updateSecret(client, entry, { bytes, etag }) {
+export async function updateSecret(client, entry, { bytes, etag, type, note }) {
   if (!entry.itemKey || !entry.meta) throw new Error("This secret does not decrypt with this agent's key.");
   /** @type {Meta} */
-  const meta = { ...entry.meta, size: bytes.length, sha256: await core.sha256Hex(bytes) };
+  const meta = { ...entry.meta, ...(type ? { type } : {}), ...(note !== undefined ? { note } : {}), size: bytes.length, sha256: await core.sha256Hex(bytes) };
   const input = { wrap: entry.item.wrap, wrapped_key: entry.item.wrapped_key, meta: await core.sealMeta(entry.itemKey, meta) };
   return { item: await client.updateItem(entry.item.id, input, await core.sealContent(entry.itemKey, bytes), etag), meta };
 }

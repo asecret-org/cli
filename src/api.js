@@ -182,6 +182,10 @@ export function createClient({ base, token = null, userAgent, fetch: send = glob
     askStatus: (ask) => request("GET", `/v1/requests/${id(ask)}`, { auth: "required" }),
     /** Stop an ask that still waits. @param {string} ask */
     cancelAsk: (ask) => request("POST", `/v1/requests/${id(ask)}/cancel`, { auth: "required" }),
+    /** Say this agent opened the detail its person shared, so the sealed copy goes. @param {string} ask */
+    askReceived: (ask) => request("POST", `/v1/requests/${id(ask)}/received`, { auth: "required" }),
+    /** How this agent appears to its person; null goes back to its short id. @param {string | null} name */
+    rename: (name) => request("PATCH", "/v1/me", { body: { name }, auth: "required" }),
   };
 }
 

@@ -4,16 +4,24 @@
 // it is linked: at asecret.sh, or to their own aSecret server.
 
 import { homedir } from "node:os";
+import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import * as z from "zod/v4";
 import { ApiError, createClient, DEFAULT_API } from "./api.js";
 import { configDir, credentialsFile, loadCredentials, setting } from "./config.js";
 import * as core from "./core.js";
-import { userAgent, VERSION } from "./main.js";
+import { partName, receiveShared, secretNameOf } from "./commands.js";
+import { defaultName, detectAgent, userAgent, VERSION } from "./main.js";
 import { UsageError } from "./errors.js";
 import * as storage from "./storage.js";
 import * as person from "./server.js";
+
+/** The agent host's name for a default agent name: "Claude Code". @param {NodeJS.ProcessEnv} env */
+const AGENT_NAMES_FALLBACK = (env) => {
+  const agent = detectAgent(env);
+  return agent ? agent.replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()) : "My agent";
+};
 
 /** @param {unknown} value */
 const reply = (value) => ({ content: [{ type: /** @type {const} */ ("text"), text: typeof value === "string" ? value : JSON.stringify(value) }] });
@@ -94,6 +102,65 @@ export function storageServer({ env = process.env, home = homedir(), fetch: send
       return refuse(/** @type {Error} */ (error).message);
     }
   };
+  // Using one of the person's details on asecret.sh: they share it in their browser, sealed to a key
+  // made here for the ask; it arrives as one of this agent's secrets, for `asecret run`.
+  const asksFile = join(dir, "asks.json");
+  mcp.registerTool(
+    "use_detail",
+    {
+      description:
+        "Ask your person to let you use one of their details (postal_address, email, phone, membership, secure_note, api_key, password, id_number, or card to pay for one purchase), for example to fill in a form. For a card, say in purpose what you are buying and where; it's kept for one asecret run, then deleted. Show them the returned link: they choose which one to share, in their browser. If you aren't linked to them yet, the link links you first and the ask follows. Then call check_detail until it's shared. It arrives encrypted for you alone and is kept as one of your secrets; no tool returns its value.",
+      inputSchema: z.strictObject({
+        detail_type: z.enum(["postal_address", "email", "phone", "membership", "secure_note", "api_key", "password", "id_number", "card"]),
+        purpose: z.string().min(1).max(200).optional().describe("Why you need it, shown to your person: 'fill in the checkout at shop.example'"),
+        secret_name: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/).optional().describe("The secret to keep it as; default the detail's kind in capitals"),
+      }),
+    },
+    ({ detail_type, purpose, secret_name }) =>
+      run(async ({ client }) => {
+        if (detail_type === "card" && !purpose) return refuse("Say what you are buying, and where, in purpose.");
+        const me = await client.me();
+        if (!me.linked) {
+          if (!me.name) await client.rename(defaultName(AGENT_NAMES_FALLBACK(env))).catch(() => null);
+          const code = await client.linkCode();
+          return reply({
+            step: "link",
+            url: code.url,
+            code: code.code,
+            say: "Show your person this link. They approve you, signed in to aSecret. Then call use_detail again: the ask opens for them on the same page.",
+          });
+        }
+        const pair = await core.newReceiveKeys();
+        const view = await client.ask({ operation: "details.share", detail_type, public_key: pair.public, ...(purpose ? { purpose } : {}) }, crypto.randomUUID());
+        const name = secret_name ?? secretNameOf(detail_type);
+        await person.rememberAsk(asksFile, new URL(api).origin, {
+          id: view.request_id, what: detail_type, operation: "details.share", share: { name, public: pair.public, private: pair.private },
+          review_url: view.review_url, expires_at: view.expires_at, created_at: new Date().toISOString(),
+        });
+        return reply({ request_id: view.request_id, review_url: view.review_url, expires_at: view.expires_at, say: "Show your person this link, then call check_detail with request_id." });
+      }),
+  );
+  mcp.registerTool(
+    "check_detail",
+    {
+      description:
+        "Check a use_detail ask. Once your person shares the detail, it is kept as one of your secrets and this returns its name; use it with `asecret run --secret NAME -- <command>`, which also sets each part (NAME_STREET, NAME_CITY…). The value is never returned.",
+      inputSchema: z.strictObject({ request_id: z.string().uuid() }),
+    },
+    ({ request_id }) =>
+      run(async ({ client, saved }) => {
+        const origin = new URL(api).origin;
+        const known = (await person.asksAt(asksFile, origin)).find((ask) => ask.id === request_id);
+        const view = await client.askStatus(request_id);
+        if (view.state === "confirmed" && view.result?.detail_status === "shared" && view.result.sealed && known?.share) {
+          const kept = await receiveShared({ credentials: async () => saved, asksFile }, client, known, view, origin);
+          return reply({ state: "shared", secret: kept.name, parts: kept.parts.map((part) => partName(kept.name, part)), use: `asecret run --secret ${kept.name} -- <command>` });
+        }
+        if (view.state === "confirmed" && view.result?.detail_status === "shared") return reply({ state: "shared", secret: known?.share?.name ?? null, note: "Already received." });
+        return reply({ state: view.state, ...(view.review_url ? { review_url: view.review_url } : {}) });
+      }),
+  );
+
   core.registerServerTools(mcp, use, {
     directory: publicLink(core.getPublicDirectory),
     formLink: publicLink(core.privateWebsiteFormLink),

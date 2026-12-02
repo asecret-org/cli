@@ -5,6 +5,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { agents, chooseAgents, downloadSkill, occupant, removeSkill, SKILL, targets, writeSkill } from "./agents.js";
 import { DEFAULT_API } from "./api.js";
+import { defaultName } from "./main.js";
 import * as core from "./core.js";
 import { NotLinked, UsageError } from "./errors.js";
 import { clean, moment } from "./output.js";
@@ -80,7 +81,7 @@ async function serverOf(ctx, opts) {
   const saved = await ctx.credentials();
   const origin = saved?.server ?? new URL(ctx.api).origin;
   if (origin === new URL(DEFAULT_API).origin)
-    throw new UsageError("Asks need your person's own aSecret server; api.asecret.sh doesn't take them yet. Give it with --server <origin>.");
+    throw new UsageError("That needs your person's own aSecret server. Give it with --server <origin>.");
   return origin;
 }
 
@@ -120,6 +121,13 @@ async function linksByCode(ctx, opts) {
   return Array.isArray(info?.profiles) && info.profiles.includes("person-link");
 }
 
+/** A name the person will read: 1–60 characters, no control characters. @param {string} name */
+function checkName(name) {
+  const text = String(name).trim();
+  if (!text || [...text].length > 60 || /[\x00-\x1f\x7f]/.test(text)) throw new UsageError("Give a name of 1–60 characters.");
+  return text;
+}
+
 /** `ABCD-EFGH`: a link code as people read it. @param {string} code */
 const grouped = (code) => (code.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code);
 
@@ -138,16 +146,18 @@ const linkedHost = (linked) => {
  * working, and the next command shares the keys.
  * @param {Context} ctx
  */
-async function linkByCode(ctx) {
+async function linkByCode(ctx, { name } = /** @type {{ name?: string }} */ ({})) {
   const client = await ctx.client({ required: true });
   const saved = await ctx.credentials();
   let me = await client.me();
+  // The name the person sees on the code's page; an agent made before names had none.
+  if (name !== undefined || !me.name) await client.rename(name ?? defaultName(ctx.agentName)).catch(() => null);
   const already = !!me.linked;
   /** @type {any} */
   let code = null;
   if (!already) {
     code = await client.linkCode();
-    ctx.say("Open this address and approve this agent, signed in to aSecret:");
+    ctx.say("Show your person this address. They open it, signed in to aSecret, and approve this agent:");
     ctx.say(clean(code.url));
     ctx.say(`It shows the code ${clean(grouped(code.code))}. Check that it matches.`);
     ctx.hint(`Waiting for your person. The code works until ${moment(code.expires_at)}; Ctrl-C stops waiting, not the code.`);
@@ -175,10 +185,104 @@ async function linkByCode(ctx) {
   if (ctx.json) return ctx.printJson({ linked: me.linked, code: code?.code ?? null, keys_shared: !!shared });
   const host = linkedHost(me.linked);
   ctx.out(ctx.c.green(already ? `Already linked to your person on ${host}.` : `Linked to your person on ${host}.`));
-  if (shared) ctx.out("Your person can now recover this agent's secrets.");
+  if (shared || me.linked.escrow) ctx.out("Your person can see this agent's secrets by name, and recover them.");
   else if (!me.linked.person_key)
-    ctx.hint(`Your person can see this agent's secrets by name on ${host}, and delete them. To recover them too, they turn on agent recovery there; this agent then gives them its key on its next command.`);
-  else if (!me.linked.escrow) ctx.hint("This machine doesn't have the agent's key, so your person can't recover its secrets yet. Run asecret link where the key is.");
+    ctx.hint(`Your person can see how many secrets this agent keeps on ${host}, and delete them. To see their names and recover them, they turn on agent recovery there; this agent then gives them its key on its next command.`);
+  else ctx.hint("This machine doesn't have the agent's key, so your person can't see its secrets' names yet. Run any asecret command where the key is.");
+  return !already;
+}
+
+/** POSTAL_ADDRESS, EMAIL, PHONE…: the secret a shared detail is kept as, unless --as names it. @param {string} type */
+export const secretNameOf = (type) => type.toUpperCase();
+
+/** The detail's words: "postal address", "email address". @param {string} type */
+const nounOf = (type) =>
+  ({ postal_address: "postal address", email: "email address", phone: "phone number", membership: "membership number", secure_note: "secure note", api_key: "API key", password: "password", id_number: "ID number", card: "card" })[type] ?? type.replaceAll("_", " ");
+
+/** NAME_STREET, NAME_CITY…: the parts of a structured detail as variable names. @param {string} name @param {string} part */
+export const partName = (name, part) => `${name}_${part.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "")}`;
+
+/**
+ * A detail its person shared: opened with the key this agent made for the ask, then kept as one of
+ * its secrets (a new version if the name is taken). The sealed copy at aSecret goes, and so does
+ * the ask's key here. Returns the secret's name.
+ * @param {{ credentials: () => Promise<any>, asksFile: string }} ctx @param {import("./api.js").Client} client @param {any} known @param {any} view @param {string} origin
+ */
+export async function receiveShared(ctx, client, known, view, origin) {
+  const share = known?.share;
+  if (!share?.private) throw new Error("This machine doesn't have the key this ask was made with. Run the command on the machine that asked.");
+  if (!view.result?.sealed) throw new Error("This detail was already received. It's kept as one of this agent's secrets: asecret list");
+  const raw = await core.itemKeyOf({ wrap: "receive", wrapped_key: view.result.sealed }, { receivePrivate: share.private, receivePublic: share.public });
+  const detail = JSON.parse(new TextDecoder().decode(raw));
+  const structured = detail.value !== null && typeof detail.value === "object";
+  const text = structured ? JSON.stringify(detail.value) : String(detail.value ?? "");
+  const bytes = new TextEncoder().encode(text);
+  if (!text || bytes.length > storage.MAX_SECRET) throw new Error("The shared detail is empty or too large to keep as a secret.");
+  const keys = await (async () => {
+    const saved = await ctx.credentials();
+    return storage.keysOf(saved);
+  })();
+  const name = share.name;
+  const existing = await storage.find(client, keys, name);
+  // A card is for one command: asecret run deletes it after (the ";once" mark).
+  const kind = detail.type ?? known.what;
+  const note = `detail:${kind}${kind === "card" ? ";once" : ""}`;
+  if (existing) await storage.updateSecret(client, existing, { bytes, etag: await currentETag(client, existing), type: structured ? "application/json" : "text/plain", note });
+  else await storage.saveSecret(client, keys, { name, bytes, type: structured ? "application/json" : "text/plain", note });
+  await client.askReceived(known.id).catch(() => null);
+  await person.forgetShareKey(ctx.asksFile, origin, known.id);
+  return { name, parts: structured ? Object.keys(detail.value).filter((k) => typeof detail.value[k] === "string" && detail.value[k]) : [] };
+}
+
+/**
+ * ask <type> --use: ask the person to let this agent use one of their details. Links first if it
+ * isn't linked yet (the person approves, and the page opens this ask right after), then waits for
+ * their answer. A shared detail arrives sealed to a key made here for this ask, and becomes one of
+ * this agent's secrets, for asecret run.
+ * @param {Context} ctx @param {string} type @param {Options} opts
+ */
+async function useDetail(ctx, type, opts) {
+  if (serverFlag(opts) || (await ctx.credentials())?.server)
+    throw new UsageError("--use works with asecret.sh. On your person's own aSecret server, ask them to deliver it: asecret ask address --to <recipient> --order <id>.");
+  if (!(await ctx.credentials())) await ctx.connect();
+  const client = await ctx.client({ required: true });
+  const info = await client.discovery();
+  const types = Array.isArray(info?.share_detail_types) ? info.share_detail_types : [];
+  if (!info?.profiles?.includes("share-detail")) throw new UsageError("This aSecret server can't share details with agents.");
+  if (!types.includes(type)) throw new UsageError(`An agent can use these details: ${types.join(", ")}.`);
+  const name = storage.checkSecretName(opts.as ?? secretNameOf(type));
+  const purpose = opts.for === undefined ? undefined : String(opts.for).trim();
+  if (purpose !== undefined && (!purpose || [...purpose].length > 200)) throw new UsageError("Say why in 1–200 characters: --for \"fill in the checkout at shop.example\"");
+  if (type === "card" && !purpose) throw new UsageError('Say what you are buying, and where: --for "pay for order 1846 at shop.example, $42"');
+  const origin = new URL(ctx.api).origin;
+  const linkedNow = (await client.me()).linked ? false : await linkByCode(ctx);
+  const pair = await core.newReceiveKeys();
+  const view = await client.ask({ operation: "details.share", detail_type: type, public_key: pair.public, ...(purpose ? { purpose } : {}) }, opts.key ?? crypto.randomUUID());
+  const known = { id: view.request_id, what: type, operation: "details.share", share: { name, public: pair.public, private: pair.private }, review_url: view.review_url, expires_at: view.expires_at, created_at: new Date().toISOString() };
+  await person.rememberAsk(ctx.asksFile, origin, known);
+  if (!ctx.json) {
+    if (linkedNow) ctx.say("Your person sees this ask now, on the page they approved you on. If they closed it:");
+    else ctx.say(`Show your person this address. They choose which ${nounOf(type)} to let you use:`);
+    ctx.say(clean(view.review_url));
+    ctx.hint(`Waiting for your person, until ${moment(view.expires_at)}. Ctrl-C stops waiting; pick it up with: asecret check ${clean(view.request_id)} --wait`);
+  }
+  const final = await person.waitFor(() => client.askStatus(view.request_id), { every: Math.min(ctx.pollMs, 2000) });
+  if (final.state === "confirmed" && final.result?.detail_status === "shared") {
+    const kept = await receiveShared(ctx, client, known, final, origin);
+    if (ctx.json) return ctx.printJson({ ...final, result: { detail_status: "shared", detail_type: type, secret: kept.name } });
+    return sharedLines(ctx, type, kept);
+  }
+  if (ctx.json) return ctx.printJson(final);
+  ctx.out(person.describe(final, known));
+  return final.state === "awaiting_owner" ? 0 : 1;
+}
+
+/** What the agent reads once a detail is shared: its secret's name, and how to use it unseen. @param {Context} ctx @param {string} type @param {{ name: string, parts: string[] }} kept */
+function sharedLines(ctx, type, { name, parts }) {
+  ctx.out(ctx.c.green(`Your person shared their ${nounOf(type)}. It's kept as the secret ${name}.`));
+  if (type === "card") ctx.hint(`It's for one command: the next asecret run with it deletes it after. Use it for the purchase you named: asecret run --secret ${name} -- <command>`);
+  else ctx.hint(`Use it without seeing it: asecret run --secret ${name} -- <command>`);
+  if (parts.length) ctx.hint(`The command also gets each part: ${parts.map((part) => partName(name, part)).join(", ")}.`);
 }
 
 /** A session with the linked server. @param {Context} ctx @param {Options} opts */
@@ -224,10 +328,21 @@ export const commands = {
 
   list: {
     group: "Secrets",
-    usage: "list",
-    summary: "List this agent's secrets by name, never their values",
-    async run(ctx) {
+    usage: "list [name]",
+    summary: "List this agent's secrets by name, never their values; with a name, its kept versions",
+    async run(ctx, args) {
       const client = await ctx.client({ required: true });
+      if (args[0]) {
+        // One secret's versions: the current one, and those kept for 30 days after they were replaced.
+        const name = storage.checkSecretName(args[0]);
+        const entry = await storage.named(client, await keys(ctx), name);
+        const { data } = await client.versions(entry.item.id);
+        if (ctx.json) return ctx.printJson({ name, versions: data.map((/** @type {any} */ v) => ({ version: v.version, size: v.size, updated_at: v.updated_at })) });
+        for (const v of data)
+          ctx.out(`${ctx.c.bold(`version ${v.version}`.padEnd(12))} ${v.version === entry.item.version ? "current" : "kept"} · changed ${moment(v.updated_at)}`);
+        if (data.length > 1) ctx.hint(`Use an earlier one: asecret get ${name} --version ${data[1].version}`);
+        return;
+      }
       const found = await storage.secrets(client, await keys(ctx));
       if (ctx.json) return ctx.printJson({ data: found.map((e) => ({ name: e.meta?.name, id: e.item.id, version: e.item.version, updated_at: e.item.updated_at })) });
       if (!found.length) {
@@ -286,6 +401,7 @@ export const commands = {
     about: [
       "Each --secret is decrypted here and set as an environment variable of the same name for the",
       "command alone. Nothing about the values is printed. The command's exit code is asecret's.",
+      "A detail your person shared also sets each of its parts, such as POSTAL_ADDRESS_CITY.",
       "For example: asecret run --secret OPENAI_API_KEY -- python agent.py",
     ],
     options: { secret: { type: "string", multiple: true, hint: "name", help: "Set this secret in the command's environment (repeatable)" } },
@@ -301,28 +417,57 @@ export const commands = {
         const entry = all.find((e) => e.meta?.name === name);
         if (!entry) throw new UsageError(`No secret named ${name}. Save it with: asecret save ${name}`);
         env[name] = new TextDecoder().decode((await storage.readSecret(client, entry)).bytes);
+        // A detail its person shared (an address) also comes as its parts: NAME_STREET, NAME_CITY…
+        if (entry.meta?.type === "application/json" && entry.meta.note?.startsWith("detail:")) {
+          try {
+            const value = JSON.parse(env[name]);
+            for (const [part, text] of Object.entries(value)) if (typeof text === "string" && text) env[partName(name, part)] = text;
+          } catch {
+            // Not JSON after all: the whole value is still set.
+          }
+        }
       }
-      return ctx.spawn(args[0], args.slice(1), env);
+      const code = await ctx.spawn(args[0], args.slice(1), env);
+      // A card its person shared is for one command: it's gone once that command has run.
+      for (const name of names) {
+        const entry = all.find((e) => e.meta?.name === name);
+        if (!entry?.meta?.note?.endsWith(";once")) continue;
+        await client.deleteItem(entry.item.id, await currentETag(client, entry)).then(
+          () => ctx.warn(`${name} was for one command, so it's deleted now.`),
+          () => ctx.warn(`${name} was for one command, but deleting it failed. Delete it: asecret delete ${name} --yes`),
+        );
+      }
+      return code;
     },
   },
 
   ask: {
     group: "Your person",
     usage: "ask <detail>",
-    summary: "Ask your person to save a detail they keep, or set up aSecret; or, on their own server, deliver one",
+    summary: "Ask your person to save a detail or let this agent use one (--use); on their own server, deliver one",
     about: [
-      "Your person decides in aSecret; this agent reads the outcome, never the detail itself.",
+      "Your person decides in aSecret. Without --use, this agent reads the outcome, never the detail itself.",
       "  ask <type>    save a detail: postal_address, email, phone, membership, secure_note,",
       "                api_key, password, id_number or document",
       "  ask setup     set up several details",
       "Linked on asecret.sh (asecret link), your person answers there. Their own aSecret server (--server) also takes:",
-      "  ask payment_method    ask form    fill in a website form from aSecret",
+      "  ask payment_method    save a payment method with a participating merchant",
       "  ask address --to <recipient> --order <id>    deliver their address for an order",
       "  ask order-status --to <recipient> --order <id>",
       "Show the printed link to your person. With --link, or before this agent is linked, ask prints a",
       "public link instead, which is not tracked. --wait checks until your person decides.",
+      "",
+      "To use one of their details in your commands, such as filling in a form, add --use:",
+      "  ask postal_address --use --for \"fill in the checkout at shop.example\"",
+      "  ask card --use --for \"pay for order 1846 at shop.example, $42\"   (a card: one command, then deleted)",
+      "Your person chooses which one to share, in their browser. It arrives encrypted for this agent",
+      "alone and is kept as one of its secrets (POSTAL_ADDRESS, or --as NAME), for asecret run. Not",
+      "linked yet? It links first: one address for your person, then the ask opens for them.",
     ],
     options: {
+      use: { type: "boolean", help: "Ask to use the detail: it arrives as one of this agent's secrets" },
+      as: { type: "string", hint: "name", help: "With --use, the secret to keep it as (default: the detail's kind, e.g. POSTAL_ADDRESS)" },
+      for: { type: "string", hint: "reason", help: "With --use, why: shown to your person (up to 200 characters)" },
       to: { type: "string", hint: "recipient", help: "The merchant to deliver to (asecret recipients)" },
       order: { type: "string", hint: "id", help: "The order it is for" },
       reference: { type: "string", hint: "ref", help: "A detail reference your person shared with this agent" },
@@ -332,7 +477,22 @@ export const commands = {
       ...keyOption,
     },
     async run(ctx, args, opts) {
-      const what = oneOf(args[0], [...person.ASK_FORMS, ...core.detailTypes.filter((t) => !person.ASK_FORMS.includes(t))], "detail");
+      // `card` is asecret.sh's: a card the person keeps, to share for one purchase.
+      const what = oneOf(args[0], [...person.ASK_FORMS, ...core.detailTypes.filter((t) => !person.ASK_FORMS.includes(t)), "card"], "detail");
+      if (opts.use) return useDetail(ctx, what, opts);
+      if (opts.as !== undefined || opts.for !== undefined) throw new UsageError("--as and --for go with --use.");
+      // Before connecting, a save link still works: it's public, and nothing tracks it.
+      if (!opts.server && !(await ctx.credentials())) {
+        const info = await (await ctx.client()).discovery().catch(() => null);
+        if (info?.link_url && what !== "form") {
+          const url = person.hostedLink(info, what);
+          if (ctx.json) return ctx.printJson({ url, tracked: false });
+          ctx.out(clean(url));
+          ctx.hint("Show this link to your person and tell them why the task needs it.");
+          ctx.hint(`To use the detail once they save it, ask with --use: asecret ask ${what} --use`);
+          return;
+        }
+      }
       const hosted = await asksByCode(ctx, opts);
       const origin = hosted ? hosted.origin : await serverOf(ctx, opts);
       /** @type {any} */
@@ -407,7 +567,14 @@ export const commands = {
       const ask = (await person.asksAt(ctx.asksFile, origin)).find((known) => known.id === args[0]);
       const read = () => server.status(args[0], person.expected(ask));
       const view = opts.wait ? await person.waitFor(read, { every: ctx.pollMs }) : await read();
-      if (ctx.json) return ctx.printJson(view);
+      // A detail the person shared: kept now as one of this agent's secrets.
+      if (view.state === "confirmed" && view.result?.detail_status === "shared" && view.result.sealed && ask?.share) {
+        const client = await ctx.client({ required: true });
+        const kept = await receiveShared(ctx, client, ask, view, origin);
+        if (ctx.json) return ctx.printJson({ ...view, result: { detail_status: "shared", detail_type: view.result.detail_type, secret: kept.name } });
+        return sharedLines(ctx, view.result.detail_type ?? ask.what, kept);
+      }
+      if (ctx.json) return ctx.printJson({ ...view, ...(view.result?.sealed ? { result: { ...view.result, sealed: "(sealed for this agent)" } } : {}) });
       ctx.out(person.describe(view, ask));
       if (view.state === "awaiting_owner" && view.review_url) {
         ctx.out(clean(view.review_url));
@@ -455,7 +622,10 @@ export const commands = {
       "secrets can't be read again, so keep a copy with asecret key --export. The CLI connects by itself",
       "the first time you save a secret. --restore sets this machine up from an exported key.",
     ],
-    options: { restore: { type: "string", hint: "file", help: "Set up this agent from an exported key file" } },
+    options: {
+      restore: { type: "string", hint: "file", help: "Set up this agent from an exported key file" },
+      name: { type: "string", hint: "name", help: "How this agent appears to your person (default: this agent and computer)" },
+    },
     async run(ctx, args, opts) {
       if (args[0]) throw new UsageError(`connect takes no address. To link your person's own aSecret server: asecret link --server ${clean(args[0])}`);
       const existing = await ctx.credentials();
@@ -471,7 +641,7 @@ export const commands = {
         if (ctx.json) return ctx.printJson({ agent_id: restored.agent_id, restored: true });
         return;
       }
-      const result = await ctx.connect({ primary: true });
+      const result = await ctx.connect({ primary: true, ...(opts.name !== undefined ? { name: checkName(opts.name) } : {}) });
       if (ctx.json) return ctx.printJson({ agent_id: result.agent_id });
     },
   },
@@ -498,6 +668,7 @@ export const commands = {
       const saved = await ctx.credentials();
       if (ctx.json) return ctx.printJson({ ...me, token_source: ctx.tokenSource, server: saved?.server ?? null });
       row("Agent", clean(me.agent_id));
+      if (me.name) row("Name", clean(me.name));
       row("Secrets", `${me.items} · ${storage.size(me.used_bytes)} of ${storage.size(me.quota_bytes)}`);
       row("Key", saved?.keys?.agent ? await storage.keyFingerprint(saved.keys.agent) : c.yellow("not on this machine (asecret connect --restore <file>)"));
       const shared = await storage.shareKeys(client, saved, me).catch(() => null);
@@ -513,7 +684,7 @@ export const commands = {
             ? c.dim(`off (your person turns it on${linked.connection_id === null ? ` at ${linkedHost(linked)}` : " in aSecret"})`)
             : linked.escrow
               ? "on: your person can recover this agent's secrets"
-              : c.yellow("on, but this agent hasn't given them its key (asecret link where the key is)"),
+              : c.yellow("on, but this agent hasn't given them its key (run any asecret command where the key is)"),
         );
       row("Token", ctx.tokenSource ?? "");
     },
@@ -526,9 +697,9 @@ export const commands = {
     about: [
       "Prints an address and a code for your person. They open it signed in to aSecret, check the code",
       "and approve; the command waits until they decide (Ctrl-C stops waiting; the code still works",
-      "for 15 minutes). Once linked, your person sees this agent's secrets by name, never their values,",
-      "and can delete them or pause the agent. If they turned on agent recovery, this agent gives them",
-      "its key, sealed so only they can open it, and they can reveal and recover its secrets too.",
+      "for 15 minutes). Once linked, your person sees this agent and how many secrets it keeps, and can",
+      "delete them or pause the agent. With agent recovery on, this agent gives them its key, sealed so",
+      "only they can open it: they see the secrets' names and can reveal and recover them.",
       "Once linked, this agent can ask them for a detail they keep: asecret ask.",
       "With --server, links to your person's own aSecret server instead: they check this agent's name,",
       "choose how long it may ask, and approve it there. Give --name for how this agent appears to",
@@ -542,8 +713,8 @@ export const commands = {
     },
     async run(ctx, _args, opts) {
       if (!opts.client && !opts.callback && (await linksByCode(ctx, opts))) {
-        if (opts.name !== undefined) throw new UsageError("--name is for your person's own aSecret server (--server).");
-        return linkByCode(ctx);
+        await linkByCode(ctx, opts.name !== undefined ? { name: checkName(opts.name) } : {});
+        return;
       }
       if (Boolean(opts.client) !== Boolean(opts.callback)) throw new UsageError("Give --client and --callback together.");
       if (opts.name !== undefined && opts.client) throw new UsageError("Use --name on its own, or a registered --client and --callback.");
@@ -578,7 +749,7 @@ export const commands = {
       if (ctx.json) return ctx.printJson({ server: origin, connection_id: grant.connectionId, expires_at: grant.expiresAt ? new Date(grant.expiresAt).toISOString() : null, storage: me?.linked ?? null });
       ctx.out(ctx.c.green(already ? `Already linked to your person's aSecret server at ${origin}.` : `Linked to your person's aSecret server at ${origin}.`));
       if (grant.expiresAt) ctx.hint(`The link lasts until ${moment(new Date(grant.expiresAt).toISOString())}.`);
-      if (me?.linked && !me.linked.person_key) ctx.hint("Your person can see this agent's secrets by name and delete them. To recover them too, they turn on agent recovery in aSecret, then you run asecret link again.");
+      if (me?.linked && !me.linked.person_key) ctx.hint("Your person can see how many secrets this agent keeps and delete them. To see their names and recover them, they turn on agent recovery in aSecret, then you run asecret link again.");
       ctx.hint("Ask your person for a detail: asecret ask <detail>");
     },
   },
@@ -624,7 +795,7 @@ export const commands = {
   key: {
     group: "Account",
     usage: "key",
-    summary: "Show this agent's key, or export it with --export",
+    summary: "Show this agent's key fingerprint, or export the key with --export",
     about: [
       "The export is one file holding this agent's id, token and key, readable only by you. With it,",
       "asecret connect --restore sets up the same agent on another machine. Keep it as you would a password.",

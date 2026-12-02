@@ -16,7 +16,14 @@ export function fakeApi({ quota = 1024 * 1024 * 1024, maxItem = 64 * 1024, perso
   // With personLink, it links people as api.asecret.sh does: by a code they approve at asecret.sh.
   // `person` is what they do there: decide on the agent's code the next time it checks, and turn
   // on agent recovery with a public key. failEscrow makes PUT /v1/me/escrow answer 500.
-  const person = { decision: /** @type {string | null} */ (null), recoveryKey: /** @type {string | null} */ (null), failEscrow: false };
+  // person.share, when set, answers a details.share ask: it returns the detail sealed to the ask's key.
+  const person = {
+    decision: /** @type {string | null} */ (null),
+    recoveryKey: /** @type {string | null} */ (null),
+    failEscrow: false,
+    /** @type {string | null | undefined} */ answer: undefined,
+    /** @type {((ask: any) => Promise<string>) | null} */ share: null,
+  };
   const codes = new Map();
   let escrowWanted = false;
   const items = new Map();
@@ -41,9 +48,11 @@ export function fakeApi({ quota = 1024 * 1024 * 1024, maxItem = 64 * 1024, perso
   const askView = (a) =>
     a.state === "awaiting_owner"
       ? { request_id: a.id, state: a.state, expires_at: a.expires_at, review_url: `${API}/review/${a.id}` }
-      : a.state === "confirmed"
-        ? { request_id: a.id, state: a.state, result: a.operation === "details.save" ? { detail_status: "saved" } : { owner_status: "ready" }, receipt_id: "receipt" }
-        : { request_id: a.id, state: a.state };
+      : a.state === "confirmed" && a.operation === "details.share"
+        ? { request_id: a.id, state: a.state, result: { detail_status: "shared", detail_type: a.detail_type, sealed: a.sealed ?? null }, receipt_id: "receipt" }
+        : a.state === "confirmed"
+          ? { request_id: a.id, state: a.state, result: a.operation === "details.save" ? { detail_status: "saved" } : { owner_status: "ready" }, receipt_id: "receipt" }
+          : { request_id: a.id, state: a.state };
   const codeView = (c) => ({ code: c.code, url: `https://asecret.sh/link/${c.code}`, state: c.state, expires_at: c.expires_at });
   const decoded = (b64) => Buffer.from(b64 ?? "", "base64url");
   const requests = [];
@@ -65,9 +74,9 @@ export function fakeApi({ quota = 1024 * 1024 * 1024, maxItem = 64 * 1024, perso
     escrowWanted = false;
     if (path === "/.well-known/asecret")
       return json(200, {
-        versions: ["0.2"], profiles: ["agent-http", "private-save-link", "agent-storage", ...(personLink ? ["person-link"] : [])],
+        versions: ["0.2"], profiles: ["agent-http", "private-save-link", "agent-storage", ...(personLink ? ["person-link", "share-detail"] : [])],
         operations: ["details.save"], api_base: `${API}/v1`, save_detail_types: ["postal_address", "email", "phone", "document"],
-        ...(personLink ? { link_url: "https://asecret.sh/link" } : {}),
+        ...(personLink ? { link_url: "https://asecret.sh/link", share_detail_types: ["postal_address", "email", "phone", "card"] } : {}),
       });
     if (path === "/v1/agents" && method === "POST") {
       if (body && Object.keys(body).length) return problem(400, "invalid_request");
@@ -87,6 +96,10 @@ export function fakeApi({ quota = 1024 * 1024 * 1024, maxItem = 64 * 1024, perso
     };
     escrowWanted = personLink && !!agent.owner && !!person.recoveryKey && !agent.escrow && path !== "/v1/me/escrow" && path !== "/v1/me/link";
     if (path === "/v1/me" && method === "GET") return json(200, meView(agent));
+    if (personLink && path === "/v1/me" && method === "PATCH") {
+      agent.name = body.name;
+      return json(200, meView(agent));
+    }
     if (personLink && path === "/v1/me/link-code" && method === "POST") {
       const code = Array.from({ length: 8 }, () => "23456789ABCDEFGHJKMNPQRSTUVWXYZ"[Math.floor(Math.random() * 31)]).join("");
       codes.set(agent.id, { code, state: "waiting", expires_at: iso(Date.now() + 15 * 60e3) });
@@ -111,15 +124,27 @@ export function fakeApi({ quota = 1024 * 1024 * 1024, maxItem = 64 * 1024, perso
     // Asks to the linked person (agent-http on api.asecret.sh), answered by the test through person.answer.
     if (personLink && path === "/v1/requests" && method === "POST") {
       if (!agent.owner) return problem(409, "not_linked");
-      if (!["details.save", "details.request_setup"].includes(body.operation)) return problem(400, "unsupported_operation");
-      const ask = { id: randomUUID(), agent: agent.id, operation: body.operation, state: "awaiting_owner", expires_at: iso(Date.now() + 15 * 60e3) };
+      if (!["details.save", "details.request_setup", "details.share"].includes(body.operation)) return problem(400, "unsupported_operation");
+      if (body.operation === "details.share" && decoded(body.public_key).length !== 32) return problem(400, "invalid_request");
+      const ask = {
+        id: randomUUID(), agent: agent.id, operation: body.operation, detail_type: body.detail_type, public_key: body.public_key,
+        state: "awaiting_owner", expires_at: iso(Date.now() + 15 * 60e3), sealed: /** @type {string | null} */ (null),
+      };
       asks.set(ask.id, ask);
       return remember(201, askView(ask));
     }
-    let match = /^\/v1\/requests\/([\w-]+)(\/cancel)?$/.exec(path);
+    let match = /^\/v1\/requests\/([\w-]+)(\/cancel|\/received)?$/.exec(path);
     if (personLink && match) {
       const ask = asks.get(match[1]);
       if (!ask || ask.agent !== agent.id) return problem(404, "not_found");
+      if (match[2] === "/received") {
+        ask.sealed = null;
+        return json(200, askView(ask));
+      }
+      if (ask.state === "awaiting_owner" && ask.operation === "details.share" && person.share) {
+        ask.sealed = await person.share(ask);
+        ask.state = "confirmed";
+      }
       if (ask.state === "awaiting_owner" && person.answer) ask.state = person.answer;
       if (match[2] && ask.state === "awaiting_owner") ask.state = "canceled";
       return json(200, askView(ask));
