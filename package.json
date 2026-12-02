@@ -1,11 +1,11 @@
 {
-  "name": "@afile/cli",
-  "version": "0.3.0",
-  "description": "Private storage for AI agents: files, secrets and notes, encrypted. aFile's command-line tools and local MCP server.",
+  "name": "@asecret/cli",
+  "version": "0.1.0",
+  "description": "Agents use your secrets without seeing them. aSecret's command-line tools and local MCP server: an agent's own secrets, encrypted, and asks to its person for a detail they keep.",
   "type": "module",
   "bin": {
-    "afile": "bin/afile.js",
-    "afile-mcp": "bin/afile-mcp.js"
+    "asecret": "bin/asecret.js",
+    "asecret-mcp": "bin/asecret-mcp.js"
   },
   "files": [
     "bin",
@@ -21,7 +21,7 @@
     "check": "tsc -p .",
     "lint": "biome lint .",
     "gate": "npm run lint && npm run check && npm test",
-    "start": "node bin/afile.js"
+    "start": "node bin/asecret.js"
   },
   "engines": {
     "node": ">=24"
@@ -30,7 +30,7 @@
     "cli",
     "encryption",
     "secrets",
-    "file-sharing",
+    "private-details",
     "agents",
     "ai-agents",
     "agent-skills",
@@ -42,15 +42,15 @@
     "gemini-cli",
     "openclaw"
   ],
-  "homepage": "https://afile.sh",
+  "homepage": "https://asecret.sh",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/afile-org/cli.git"
+    "url": "git+https://github.com/asecret-org/cli.git"
   },
   "bugs": {
-    "url": "https://github.com/afile-org/cli/issues"
+    "url": "https://github.com/asecret-org/cli/issues"
   },
-  "author": "aFile, part of aGroup <contact@afile.sh>",
+  "author": "aSecret, part of aGroup <contact@asecret.sh>",
   "license": "MIT",
   "dependencies": {
     "@modelcontextprotocol/server": "^2.4.0",

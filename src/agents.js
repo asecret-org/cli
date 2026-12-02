@@ -1,4 +1,4 @@
-// Where each agent reads skills from, and adding or removing the aFile
+// Where each agent reads skills from, and adding or removing the aSecret
 // skill there. The folders follow the open skills ecosystem, so a copy added
 // here sits exactly where `npx skills add` would put it.
 
@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-export const SKILL = "afile";
+export const SKILL = "asecret";
 
 /**
  * @typedef {{ id: string, name: string, project: string, global: string, installed: boolean }} Agent
@@ -121,7 +121,7 @@ export async function removeSkill(dir) {
 }
 
 /**
- * The skill as aFile publishes it now.
+ * The skill as aSecret publishes it now.
  * @param {string} web
  * @param {{ fetch: typeof fetch, userAgent: string }} io
  */
@@ -129,12 +129,12 @@ export async function downloadSkill(web, { fetch: send, userAgent }) {
   const root = web.replace(/\/+$/, "");
   /** @type {Record<string, string>} */
   const files = {};
-  // aFile's skill is one file; aMessage's also carries a heartbeat.
+  // aSecret's skill is one file; aMessage's also carries a heartbeat.
   const response = await send(`${root}/skill.md`, { headers: { "User-Agent": userAgent, Accept: "text/markdown" } });
   if (!response.ok) throw new Error(`Could not download ${root}/skill.md (${response.status}).`);
   files["SKILL.md"] = await response.text();
   if (skillName(files["SKILL.md"]) !== SKILL) {
-    throw new Error(`${root}/skill.md is not the aFile skill. Nothing was written.`);
+    throw new Error(`${root}/skill.md is not the aSecret skill. Nothing was written.`);
   }
   return { files, version: skillVersion(files["SKILL.md"]) };
 }

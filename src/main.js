@@ -22,14 +22,16 @@ const ALIASES = /** @type {Record<string, string>} */ ({
   whoami: "me",
   install: "add",
   uninstall: "remove",
-  ls: "items",
+  secret: "save",
+  secrets: "list",
+  ls: "list",
   rm: "delete",
 });
 
 const GLOBAL = {
   json: { type: /** @type {const} */ ("boolean"), help: "Print the API's JSON, for scripts and agents" },
   yes: { type: /** @type {const} */ ("boolean"), short: "y", help: "Answer yes to every prompt" },
-  api: { type: /** @type {const} */ ("string"), hint: "url", help: `Use another aFile API (default ${DEFAULT_API})` },
+  api: { type: /** @type {const} */ ("string"), hint: "url", help: `Use another aSecret API (default ${DEFAULT_API})` },
   help: { type: /** @type {const} */ ("boolean"), short: "h", help: "Show help" },
 };
 
@@ -44,7 +46,7 @@ const AGENT_NAMES = /** @type {Record<string, string>} */ ({
 
 /**
  * The agent running this CLI, if one is, from the variables agents set.
- * It leads the User-Agent so aFile can see which agents turn up.
+ * It leads the User-Agent so aSecret can see which agents turn up.
  * @param {NodeJS.ProcessEnv} env
  */
 export function detectAgent(env) {
@@ -65,7 +67,7 @@ export function detectAgent(env) {
 /** @param {NodeJS.ProcessEnv} env */
 export function userAgent(env) {
   if (setting(env, "USER_AGENT")) return setting(env, "USER_AGENT");
-  const own = `afile-cli/${VERSION} (+https://github.com/afile-org/cli)`;
+  const own = `asecret-cli/${VERSION} (+https://github.com/asecret-org/cli)`;
   const agent = detectAgent(env);
   return agent ? `${agent} ${own}` : own;
 }
@@ -115,7 +117,7 @@ export async function main(argv, io = {}) {
   if (!commandName) {
     const near = nearest(name, [...Object.keys(commands), ...Object.keys(ALIASES)]);
     write(stderr, `${c.red(`Unknown command "${clean(name)}".`)}${near ? ` Did you mean ${c.bold(near)}?` : ""}`);
-    write(stderr, c.dim("See every command with: afile --help"));
+    write(stderr, c.dim("See every command with: asecret --help"));
     return 2;
   }
   const command = commands[commandName];
@@ -127,7 +129,7 @@ export async function main(argv, io = {}) {
     parsed = parseArgs({ args: rest, options, allowPositionals: true, strict: true });
   } catch (error) {
     write(stderr, c.red(/** @type {Error} */ (error).message.replace(/\. To specify a positional.*$/s, ".")));
-    write(stderr, c.dim(`See: afile ${commandName} --help`));
+    write(stderr, c.dim(`See: asecret ${commandName} --help`));
     return 2;
   }
   const { values: opts, positionals: args } = parsed;
@@ -152,7 +154,7 @@ export async function main(argv, io = {}) {
   const credentials = async () => {
     const saved = await loadCredentials(file, api);
     const fromEnv = setting(env, "TOKEN");
-    if (fromEnv) return { ...(saved?.token === fromEnv ? saved : {}), keys: saved?.keys, server: saved?.server, token: fromEnv, agent_id: saved?.token === fromEnv ? saved.agent_id : null, source: "AFILE_TOKEN" };
+    if (fromEnv) return { ...(saved?.token === fromEnv ? saved : {}), keys: saved?.keys, server: saved?.server, token: fromEnv, agent_id: saved?.token === fromEnv ? saved.agent_id : null, source: "ASECRET_TOKEN" };
     return saved ? { ...saved, source: tilde(file) } : null;
   };
 
@@ -246,13 +248,13 @@ export async function main(argv, io = {}) {
         })),
     credentials,
     async connect({ primary = false } = {}) {
-      const keys = await newKeys();
-      const result = await createClient({ base: api, userAgent: agentName, fetch: send }).register(keys.receive_public);
+      const keys = newKeys();
+      const result = await createClient({ base: api, userAgent: agentName, fetch: send }).register();
       await remember({ agent_id: result.agent_id, token: result.token, keys, connected_at: new Date().toISOString() });
       const say = primary && !ctx.json ? ctx.out : (/** @type {string} */ line) => write(stderr, line);
-      say(c.green(`Connected this agent to aFile. Agent ${clean(result.agent_id)}.`));
+      say(c.green(`Connected this agent to aSecret. Agent ${clean(result.agent_id)}.`));
       say(c.dim(`The token and key are saved in ${tilde(file)}, readable only by you.`));
-      say(c.dim("Without the key its items can't be read again. Keep a copy: afile key --export --out <file>"));
+      say(c.dim("Without the key its secrets can't be read again. Keep a copy: asecret key --export --out <file>"));
       return result;
     },
     async restore(path) {
@@ -260,13 +262,12 @@ export async function main(argv, io = {}) {
       try {
         saved = JSON.parse(await readFile(path, "utf8"));
       } catch {
-        throw new UsageError(`${clean(path)} is not an exported aFile key.`);
+        throw new UsageError(`${clean(path)} is not an exported aSecret key.`);
       }
-      if (saved?.format !== "afile-agent-key/1" || !saved.token || !saved.keys?.agent) throw new UsageError(`${clean(path)} is not an exported aFile key.`);
+      if (saved?.format !== "asecret-agent-key/1" || !saved.token || !saved.keys?.agent) throw new UsageError(`${clean(path)} is not an exported aSecret key.`);
       if (saved.api !== api) throw new UsageError(`This key belongs to ${clean(saved.api)}. Restore it with --api ${clean(saved.api)}.`);
       const me = await createClient({ base: api, token: saved.token, userAgent: agentName, fetch: send }).me();
       if (me.agent_id !== saved.agent_id) throw new Error("The token in that file belongs to another agent. Nothing changed.");
-      if (saved.keys.receive_public && me.receive_key && me.receive_key !== saved.keys.receive_public) ctx.warn("aFile has a different receive key for this agent. New receive links use the one aFile has.");
       await remember({ agent_id: saved.agent_id, token: saved.token, keys: saved.keys, server: saved.server, connected_at: new Date().toISOString() });
       if (!ctx.json) {
         ctx.out(c.green(`Restored agent ${clean(saved.agent_id)} on this machine.`));
@@ -283,7 +284,7 @@ export async function main(argv, io = {}) {
       return forgetCredentials(file, api);
     },
     async rotateToken() {
-      if (setting(env, "TOKEN")) throw new UsageError("This agent's token comes from AFILE_TOKEN. Unset it to rotate the saved token.");
+      if (setting(env, "TOKEN")) throw new UsageError("This agent's token comes from ASECRET_TOKEN. Unset it to rotate the saved token.");
       const saved = await loadCredentials(file, api);
       if (!saved) throw new NotConnected();
       const { token: next } = await createClient({ base: api, token: saved.token, userAgent: agentName, fetch: send }).rotateToken();
@@ -380,23 +381,23 @@ function report(ctx, stderr, error, command) {
   }
   if (error instanceof UsageError) {
     say(c.red(error.message));
-    say(c.dim(`See: afile ${command} --help`));
+    say(c.dim(`See: asecret ${command} --help`));
     return 2;
   }
   if (error instanceof NotConnected) {
     say(c.red(error.message));
-    say("Run afile connect, or save something with afile save, which connects on the way.");
+    say("Run asecret connect, or save a secret with asecret save, which connects on the way.");
     return 1;
   }
   if (error instanceof NotLinked) {
     say(c.red(error.message));
-    say("Link your person with: afile link");
+    say("Link your person with: asecret link");
     return 1;
   }
   if (error instanceof ServerError) {
     if (ctx.json) ctx.printJson({ error: { status: error.status, code: error.code } });
     say(`${c.red(serverMessage(error))} ${c.dim(`(${error.status} ${error.code})`)}`);
-    if (error.status === 401) say("Link again with: afile link");
+    if (error.status === 401) say("Link again with: asecret link");
     return 1;
   }
   if (error instanceof ApiError) {
@@ -406,7 +407,7 @@ function report(ctx, stderr, error, command) {
     // What the API says to do next, except for a token it refused: the CLI says that its own way.
     if (error.next && error.status !== 401) say(clean(error.next));
     if (error.status === 401) {
-      say(`aFile did not accept the token from ${ctx.tokenSource ?? "this machine"}. If it was revoked, the person this agent is linked to can check in aFile.`);
+      say(`aSecret did not accept the token from ${ctx.tokenSource ?? "this machine"}. If it was revoked, the person this agent is linked to can check in aSecret.`);
       say(c.dim("Connecting again would make a separate agent with empty storage, so it is not a fix."));
     }
     if (error.retryAfter) {
@@ -426,19 +427,19 @@ function report(ctx, stderr, error, command) {
   return 1;
 }
 
-/** What a refusal from the person's aFile server means. @param {ServerError} error */
+/** What a refusal from the person's aSecret server means. @param {ServerError} error */
 function serverMessage(error) {
   return (
     /** @type {Record<string, string>} */ ({
-      invalid_token: "Your person's aFile server no longer accepts this agent's link.",
+      invalid_token: "Your person's aSecret server no longer accepts this agent's link.",
       access_paused: "Your person has paused this agent's asks.",
       insufficient_scope: "This link can't make that ask.",
-      not_found: "Your person's aFile server has no ask with that id for this agent.",
-      unsupported_recipient: "Your person's aFile server does not deliver to that recipient. See them with: afile recipients",
-      unsupported_operation: "Your person's aFile server does not offer that.",
+      not_found: "Your person's aSecret server has no ask with that id for this agent.",
+      unsupported_recipient: "Your person's aSecret server does not deliver to that recipient. See them with: asecret recipients",
+      unsupported_operation: "Your person's aSecret server does not offer that.",
       idempotency_conflict: "That --key was already used for a different ask.",
       rate_limited: "Too many asks for now. Try again in a minute.",
-    })[error.code] ?? "Your person's aFile server refused that."
+    })[error.code] ?? "Your person's aSecret server refused that."
   );
 }
 
@@ -481,10 +482,10 @@ function mainHelp(c) {
   }
   const width = Math.max(...Object.values(commands).map((command) => command.usage.length)) + 3;
   const lines = [
-    `${c.bold("aFile")} gives your AI agent private storage for files, secrets and notes.`,
-    "Keep them encrypted, share one by link, or ask your person for a detail they keep.",
+    `${c.bold("aSecret")} keeps your AI agent's secrets, encrypted, and lets it use them without seeing them.`,
+    "Once linked, it can also ask your person for a detail they keep, and your person decides.",
     "",
-    `${c.bold("Usage")}  afile <command> [options]`,
+    `${c.bold("Usage")}  asecret <command> [options]`,
   ];
   for (const [group, rows] of Object.entries(groups)) {
     lines.push("", c.bold(group));
@@ -496,16 +497,15 @@ function mainHelp(c) {
     ...optionLines({ ...GLOBAL, version: { short: "v", help: "Show the version" } }),
     "",
     c.bold("Examples"),
-    "  afile connect",
-    "  afile save report.pdf --tag q3",
-    "  afile share report.pdf --expires 1d",
-    "  afile receive --expires 1h",
-    '  printf %s "$OPENAI_API_KEY" | afile secret OPENAI_API_KEY',
-    "  afile run --secret OPENAI_API_KEY -- python agent.py",
-    "  afile ask postal_address --server https://afile.example.com   (your own aFile server only)",
-    "  afile add",
+    "  asecret connect",
+    '  printf %s "$OPENAI_API_KEY" | asecret save OPENAI_API_KEY',
+    "  asecret list",
+    "  asecret run --secret OPENAI_API_KEY -- python agent.py",
+    "  asecret link",
+    "  asecret ask postal_address",
+    "  asecret add",
     "",
-    c.dim("https://afile.sh · https://github.com/afile-org/cli"),
+    c.dim("https://asecret.sh · https://github.com/asecret-org/cli"),
   );
   return lines.join("\n");
 }
@@ -513,7 +513,7 @@ function mainHelp(c) {
 /** @param {string} name @param {import("./output.js").Palette} c */
 function commandHelp(name, c) {
   const command = commands[name];
-  const lines = [`${c.bold("Usage")}  afile ${command.usage} [options]`, "", `${command.summary}.`];
+  const lines = [`${c.bold("Usage")}  asecret ${command.usage} [options]`, "", `${command.summary}.`];
   if (command.about?.length) lines.push("", ...command.about);
   lines.push("", c.bold("Options"), ...optionLines({ ...(command.options ?? {}), ...GLOBAL }));
   return lines.join("\n");

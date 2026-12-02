@@ -1,10 +1,10 @@
-// How items, links and asks read in a terminal.
+// How secrets and asks read in a terminal.
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /**
  * Names, notes and server replies can come from strangers. Drop every control character
- * but newline and tab, and the invisible direction marks, so a received file's name cannot
+ * but newline and tab, and the invisible direction marks, so a name from a server cannot
  * move the cursor, recolour the screen or reorder what a reader sees.
  */
 export function clean(/** @type {unknown} */ text) {

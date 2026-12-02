@@ -1,5 +1,5 @@
-// The parts of aFile this CLI shares with the SDK, the MCP adapter and the server's pages.
-// They live in cli/core, copied from aFile's own server, so cli/ stands on its own.
+// The parts of aSecret this CLI shares with the SDK, the MCP adapter and the server's pages.
+// They live in cli/core, copied from aSecret's own server, so cli/ stands on its own.
 
 export * from "../core/src/agent-crypto.js";
 export {

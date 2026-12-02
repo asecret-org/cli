@@ -1,36 +1,33 @@
-// What this agent keeps: encrypting on the way in, decrypting on the way out. The API only ever
-// sees ciphertext; every name, tag, note and byte is sealed here first.
+// What this agent keeps: its secrets, encrypted on the way in and decrypted on the way out. The API
+// only ever sees ciphertext; every name and value is sealed here first.
 
-import { open } from "node:fs/promises";
-import { basename, extname } from "node:path";
 import * as core from "./core.js";
 import { UsageError } from "./errors.js";
-import { uuidIn } from "./refs.js";
 
-export const MAX_ITEM = 25 * 1024 * 1024;
+/** The largest secret a server keeps. */
+export const MAX_SECRET = 64 * 1024;
 const SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 
 /**
- * @typedef {{ agentKey: string, receivePrivate?: string, receivePublic?: string }} Keys
- * @typedef {{ name: string, kind: "file" | "secret" | "note", type: string, size: number, sha256: string, tags: string[], note: string }} Meta
+ * @typedef {{ agentKey: string }} Keys
+ * @typedef {{ name: string, kind: "secret", type: string, size: number, sha256: string, tags: string[], note: string }} Meta
  * @typedef {{ item: any, meta: Meta | null, itemKey: Uint8Array | null }} Opened
  */
 
-/** The keys saved with this agent's credentials. @param {any} saved @returns {Keys} */
+/** The key saved with this agent's credentials. @param {any} saved @returns {Keys} */
 export function keysOf(saved) {
   const keys = saved?.keys;
-  if (!keys?.agent) throw new Error("This machine has the agent's token but not its key. Restore it with: afile connect --restore <file>");
-  return { agentKey: keys.agent, receivePrivate: keys.receive_private, receivePublic: keys.receive_public };
+  if (!keys?.agent) throw new Error("This machine has the agent's token but not its key. Restore it with: asecret connect --restore <file>");
+  return { agentKey: keys.agent };
 }
 
-/** New keys for a new agent: the storage key, and the pair receive links encrypt to. */
-export async function newKeys() {
-  const receive = await core.newReceiveKeys();
-  return { agent: core.newKey(), receive_public: receive.public, receive_private: receive.private };
+/** The key for a new agent. */
+export function newKeys() {
+  return { agent: core.newKey() };
 }
 
 /**
- * This agent's keys, sealed to its person's recovery key and sent to aFile, when the person turned
+ * This agent's key, sealed to its person's recovery key and sent to aSecret, when the person turned
  * agent recovery on and has no copy from this agent yet. Only their browser opens it. Returns the
  * new me view, or null when there was nothing to send.
  * @param {import("./api.js").Client} client @param {any} saved @param {any} me
@@ -55,11 +52,8 @@ export async function opened(item, keys) {
   }
 }
 
-/** The name to show for an item, even one that does not decrypt. @param {Opened} entry */
-export const nameOf = (entry) => entry.meta?.name ?? "(does not decrypt with this key)";
-
-/** Every item this agent has, decrypted, newest change first. @param {import("./api.js").Client} client @param {Keys} keys */
-export async function everything(client, keys) {
+/** Every secret this agent has, decrypted, newest change first. @param {import("./api.js").Client} client @param {Keys} keys */
+export async function secrets(client, keys) {
   /** @type {Opened[]} */
   const all = [];
   let cursor;
@@ -68,88 +62,26 @@ export async function everything(client, keys) {
     all.push(...(await Promise.all(page.data.map((/** @type {any} */ item) => opened(item, keys)))));
     cursor = page.next_cursor;
   } while (cursor);
-  return all;
+  return all.filter((entry) => entry.meta?.kind === "secret");
 }
 
-/**
- * The item a person named: an id, or an exact name.
- * @param {import("./api.js").Client} client @param {Keys} keys @param {string | undefined} ref
- * @param {{ kinds?: string[], what?: string }} [options]
- */
-export async function resolve(client, keys, ref, { kinds, what = "item" } = {}) {
-  if (!ref) throw new UsageError(`Say which ${what}: its name or id.`);
-  const id = uuidIn(ref);
-  if (id && id === ref.toLowerCase()) return opened(await client.item(id), keys);
-  const matches = (await everything(client, keys)).filter(
-    (entry) => entry.meta?.name === ref && (!kinds || kinds.includes(entry.meta.kind)),
-  );
-  if (!matches.length) throw new UsageError(`No ${what} named "${ref}". See them with: afile ${what === "secret" ? "secrets" : "items"}`);
-  if (matches.length > 1)
-    throw new UsageError(`${matches.length} items are named "${ref}". Say which by id: ${matches.map((m) => m.item.id).join(", ")}`);
-  return matches[0];
+/** The secret with this name, or null. @param {import("./api.js").Client} client @param {Keys} keys @param {string} name */
+export async function find(client, keys, name) {
+  return (await secrets(client, keys)).find((entry) => entry.meta?.name === name) ?? null;
 }
 
-/** Read a local file, refusing anything an item can't hold or a file that changes while read. @param {string} path */
-export async function readLocal(path) {
-  let handle;
-  try {
-    handle = await open(path, "r");
-  } catch (error) {
-    const code = /** @type {NodeJS.ErrnoException} */ (error).code;
-    throw new UsageError(code === "ENOENT" ? `There is no file at ${path}.` : `Could not open ${path} (${code}).`);
-  }
-  try {
-    const before = await handle.stat();
-    if (!before.isFile()) throw new UsageError(`${path} is not a file.`);
-    if (before.size > MAX_ITEM) throw new UsageError(`${path} is ${size(before.size)}. An item can be up to ${size(MAX_ITEM)}.`);
-    const bytes = await handle.readFile();
-    const after = await handle.stat();
-    if (bytes.length !== before.size || after.mtimeMs !== before.mtimeMs) throw new Error(`${path} changed while it was read. Save it again.`);
-    return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  } finally {
-    await handle.close();
-  }
+/** The secret with this name, or a usage error that says how to save it. @param {import("./api.js").Client} client @param {Keys} keys @param {string} name */
+export async function named(client, keys, name) {
+  const found = await find(client, keys, name);
+  if (!found) throw new UsageError(`No secret named ${name}. See them with: asecret list`);
+  return found;
 }
 
-/** Text a person can read: valid UTF-8 with no NUL. @param {Uint8Array} bytes */
-export function isText(bytes) {
-  if (bytes.includes(0)) return false;
-  try {
-    new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-const TYPES = /** @type {Record<string, string>} */ ({
-  ".txt": "text/plain", ".md": "text/markdown", ".csv": "text/csv", ".json": "application/json", ".html": "text/html",
-  ".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
-  ".webp": "image/webp", ".svg": "image/svg+xml", ".zip": "application/zip", ".gz": "application/gzip",
-  ".tar": "application/x-tar", ".mp3": "audio/mpeg", ".mp4": "video/mp4", ".mov": "video/quicktime",
-  ".doc": "application/msword", ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-  ".yaml": "application/yaml", ".yml": "application/yaml", ".js": "text/javascript", ".py": "text/x-python",
-});
-
-/** @param {string} name @param {Uint8Array} bytes */
-export function mediaType(name, bytes) {
-  return TYPES[extname(name).toLowerCase()] ?? (isText(bytes) ? "text/plain" : "application/octet-stream");
-}
-
-/** A name that is safe to show and to save under. @param {string} name */
-export function checkName(name) {
-  if (!name || name.length > 255 || name === "." || name === ".." || /[/\\\x00-\x1f\x7f]/.test(name))
-    throw new UsageError(`"${name}" can't be an item name. Use up to 255 characters, without slashes.`);
-  return name;
-}
-
-/** @param {string} name */
+/** A secret's name: the way an environment variable is named. @param {string | undefined} name */
 export function checkSecretName(name) {
   if (!SECRET_NAME.test(name ?? ""))
     throw new UsageError(`Name the secret the way an environment variable is named, such as OPENAI_API_KEY.`);
-  return name;
+  return /** @type {string} */ (name);
 }
 
 /** `512 B`, `1.2 KiB`, `3.4 MiB`. @param {number} bytes */
@@ -166,126 +98,40 @@ export function size(bytes) {
 }
 
 /**
- * A duration such as `30m`, `1h`, `7d` or `2w`, or a date, as the ISO time it ends.
- * @param {string} text @param {{ max?: number, what?: string }} [options]
- */
-export function until(text, { max, what = "--expires" } = {}) {
-  const match = /^(\d+)\s*(m|min|h|d|w)$/i.exec(text.trim());
-  const unit = /** @type {Record<string, number>} */ ({ m: 60e3, min: 60e3, h: 3600e3, d: 86400e3, w: 604800e3 });
-  const at = match ? Date.now() + Number(match[1]) * unit[match[2].toLowerCase()] : Date.parse(text);
-  if (!Number.isFinite(at) || at <= Date.now())
-    throw new UsageError(`${what} takes a time from now, such as 1h, 7d or 2w, or a future date.`);
-  if (max && at > Date.now() + max) throw new UsageError(`${what} can be at most ${Math.round(max / 86400e3)} days away.`);
-  return new Date(at).toISOString();
-}
-
-/**
- * Seal and store a new item.
+ * Seal and store a new secret.
  * @param {import("./api.js").Client} client @param {Keys} keys
- * @param {{ name: string, kind: Meta["kind"], bytes: Uint8Array, type?: string, tags?: string[], note?: string, expiresAt?: string, key?: string }} input
+ * @param {{ name: string, bytes: Uint8Array, key?: string }} input
  */
-export async function saveItem(client, keys, { name, kind, bytes, type, tags = [], note = "", expiresAt, key }) {
+export async function saveSecret(client, keys, { name, bytes, key }) {
   /** @type {Meta} */
-  const meta = { name, kind, type: type ?? mediaType(name, bytes), size: bytes.length, sha256: await core.sha256Hex(bytes), tags, note };
+  const meta = { name, kind: "secret", type: "text/plain", size: bytes.length, sha256: await core.sha256Hex(bytes), tags: [], note: "" };
   const sealed = await core.sealItem(keys.agentKey, meta, bytes);
-  const item = await client.createItem(
-    { wrap: sealed.wrap, wrapped_key: sealed.wrapped_key, meta: sealed.meta, ...(expiresAt ? { expires_at: expiresAt } : {}) },
-    sealed.content,
-    key,
-  );
+  const item = await client.createItem({ wrap: sealed.wrap, wrapped_key: sealed.wrapped_key, meta: sealed.meta }, sealed.content, key);
   return { item, meta };
 }
 
-/** The decrypted bytes of an item, checked against the fingerprint saved with them. @param {import("./api.js").Client} client @param {Opened} entry @param {number} [version] */
-export async function readItem(client, entry, version) {
-  if (!entry.itemKey || !entry.meta) throw new Error("This item does not decrypt with this agent's key.");
+/** The decrypted value of a secret, checked against the fingerprint saved with it. @param {import("./api.js").Client} client @param {Opened} entry @param {number} [version] */
+export async function readSecret(client, entry, version) {
+  if (!entry.itemKey || !entry.meta) throw new Error("This secret does not decrypt with this agent's key.");
   let meta = entry.meta;
-  let itemKey = entry.itemKey;
   if (version !== undefined && version !== entry.item.version) {
     const old = (await client.versions(entry.item.id)).data.find((/** @type {any} */ v) => v.version === version);
-    if (!old) throw new UsageError(`Version ${version} is gone. See the versions kept with: afile show ${entry.item.id} --versions`);
-    itemKey = /** @type {Uint8Array} */ (entry.itemKey);
-    meta = await core.openMeta(itemKey, old.meta);
+    if (!old) throw new UsageError(`Version ${version} is gone. Earlier versions are kept for 30 days.`);
+    meta = await core.openMeta(entry.itemKey, old.meta);
   }
-  const bytes = await core.openContent(itemKey, await client.content(entry.item.id, version));
-  if ((await core.sha256Hex(bytes)) !== meta.sha256) throw new Error("The contents do not match their saved fingerprint. Nothing was written.");
+  const bytes = await core.openContent(entry.itemKey, await client.content(entry.item.id, version));
+  if ((await core.sha256Hex(bytes)) !== meta.sha256) throw new Error("The value does not match its saved fingerprint.");
   return { bytes, meta };
 }
 
 /**
- * Save a new version: new contents, new metadata, or both. The item keeps its key.
- * @param {import("./api.js").Client} client @param {Opened} entry
- * @param {{ bytes?: Uint8Array, meta?: Partial<Meta>, expiresAt?: string | null, etag: string }} change
+ * Save a new value for a secret. It keeps its key; the value before is kept for 30 days.
+ * @param {import("./api.js").Client} client @param {Opened} entry @param {{ bytes: Uint8Array, etag: string }} change
  */
-export async function updateItem(client, entry, { bytes, meta: changes = {}, expiresAt, etag }) {
-  if (!entry.itemKey || !entry.meta) throw new Error("This item does not decrypt with this agent's key.");
+export async function updateSecret(client, entry, { bytes, etag }) {
+  if (!entry.itemKey || !entry.meta) throw new Error("This secret does not decrypt with this agent's key.");
   /** @type {Meta} */
-  const meta = { ...entry.meta, ...changes };
-  /** @type {Record<string, unknown>} */
-  const input = { wrap: entry.item.wrap, wrapped_key: entry.item.wrapped_key };
-  let content;
-  if (bytes) {
-    meta.size = bytes.length;
-    meta.sha256 = await core.sha256Hex(bytes);
-    content = await core.sealContent(entry.itemKey, bytes);
-  }
-  input.meta = await core.sealMeta(entry.itemKey, meta);
-  if (expiresAt !== undefined) input.expires_at = expiresAt;
-  return { item: await client.updateItem(entry.item.id, input, content, etag), meta };
+  const meta = { ...entry.meta, size: bytes.length, sha256: await core.sha256Hex(bytes) };
+  const input = { wrap: entry.item.wrap, wrapped_key: entry.item.wrapped_key, meta: await core.sealMeta(entry.itemKey, meta) };
+  return { item: await client.updateItem(entry.item.id, input, await core.sealContent(entry.itemKey, bytes), etag), meta };
 }
-
-/**
- * A share link: a copy of the item under a fresh key, which goes after "#" and never to the server.
- * @param {import("./api.js").Client} client @param {Opened} entry
- * @param {{ expiresAt: string, maxUses?: number, key?: string }} options
- */
-export async function shareItem(client, entry, { expiresAt, maxUses, key }) {
-  const { bytes, meta } = await readItem(client, entry);
-  const copy = await core.sealShare(meta, bytes);
-  const link = await client.share(
-    entry.item.id,
-    { meta: copy.meta, expires_at: expiresAt, ...(maxUses ? { max_uses: maxUses } : {}) },
-    copy.content,
-    key,
-  );
-  return { link, url: `${link.url}#${copy.key}`, meta };
-}
-
-/** The id in a share or receive link, and what follows "#". @param {string} text */
-export function parseLink(text) {
-  let url;
-  try {
-    url = new URL(text);
-  } catch {
-    return null;
-  }
-  const match = /^\/(s|r)\/([0-9a-f-]{36})$/i.exec(url.pathname);
-  if (!match) return null;
-  return { origin: url.origin, kind: match[1] === "s" ? "share" : "receive", id: match[2].toLowerCase(), fragment: url.hash.slice(1) };
-}
-
-/** Download and decrypt a share link, from any aFile server. @param {import("./api.js").Client} client @param {NonNullable<ReturnType<typeof parseLink>>} link */
-export async function openSharedLink(client, link) {
-  if (link.kind !== "share") throw new UsageError("That is a receive link: it takes files, it has none to download.");
-  if (!link.fragment) throw new UsageError("This link is missing its key. Copy the whole link, including what follows #.");
-  const info = await client.publicLink(link.origin, link.id);
-  if (info.kind !== "share") throw new Error("The server says this is not a share link.");
-  const sealed = await client.publicContent(link.origin, link.id);
-  const { meta, content } = await core.openShare(link.fragment, info.meta, sealed);
-  if (!content) throw new Error("The server sent no contents for this link.");
-  if ((await core.sha256Hex(content)) !== meta.sha256) throw new Error("The download does not match its saved fingerprint. Nothing was written.");
-  return { meta: /** @type {Meta} */ (meta), bytes: /** @type {Uint8Array} */ (content), expiresAt: info.expires_at };
-}
-
-/** A receive link, with this agent's receive-key fingerprint after "#". @param {import("./api.js").Client} client @param {Keys} keys @param {{ expiresAt: string, maxFiles?: number, maxSize?: number, key?: string }} options */
-export async function receiveLink(client, keys, { expiresAt, maxFiles, maxSize, key }) {
-  if (!keys.receivePublic) throw new Error("This agent has no receive key on this machine.");
-  const link = await client.receiveLink(
-    { expires_at: expiresAt, ...(maxFiles ? { max_files: maxFiles } : {}), ...(maxSize ? { max_size: maxSize } : {}) },
-    key,
-  );
-  return { link, url: `${link.url}#${await core.fingerprint(keys.receivePublic)}` };
-}
-
-/** The name to save a downloaded item under in a folder. @param {string} name */
-export const localName = (name) => basename(name.replace(/[/\\]/g, "_")) || "item";

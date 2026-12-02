@@ -1,8 +1,7 @@
-// Your person's aFile server: the owner-approved link to it, and the asks your person decides in their
+// Your person's aSecret server: the owner-approved link to it, and the asks your person decides in their
 // own app. This agent never reads the person's details; it reads receipts.
 
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import * as core from "./core.js";
@@ -12,10 +11,7 @@ import { NotLinked, UsageError } from "./errors.js";
 export function linkFile(dir, origin) {
   const url = new URL(origin);
   const name = `${url.hostname.replace(/[^A-Za-z0-9.-]/g, "_")}${url.port ? `_${url.port}` : ""}.json`;
-  const file = join(dir, "servers", name);
-  // 0.1 kept links in a folder named "vault". Keep using a link saved there, so it still works.
-  const old = join(dir, "vault", name);
-  return !existsSync(file) && existsSync(old) ? old : file;
+  return join(dir, "servers", name);
 }
 
 /** The origin of a server, refusing anything that is not one. @param {string} value */
@@ -32,7 +28,7 @@ export function serverOrigin(value) {
 }
 
 /**
- * Pair with the person's aFile server: they review this agent there and choose how long it may ask.
+ * Pair with the person's aSecret server: they review this agent there and choose how long it may ask.
  * @param {{ origin: string, file: string, name?: string, client?: string, callback?: string, show: (url: string) => void, fetch: typeof fetch }} options
  */
 export async function pair({ origin, file, name, client, callback, show, fetch: send }) {
@@ -56,7 +52,7 @@ export async function session(origin, file, send) {
   const stored = await core.usableCredential(file, origin);
   if (!stored) throw new NotLinked();
   if (stored.expiresAt !== undefined && stored.expiresAt <= Date.now())
-    throw new NotLinked("The link to your person's aFile server has expired. Link again with: afile link");
+    throw new NotLinked("The link to your person's aSecret server has expired. Link again with: asecret link");
   return { stored, server: await core.connectServer(origin, { accessToken: stored.accessToken, fetcher: send }) };
 }
 
@@ -70,7 +66,7 @@ export async function unpair(origin, file, send) {
   } catch (error) {
     if (!(error instanceof core.ServerError) || error.status !== 401 || error.code !== "invalid_token") throw error;
     const cleared = await core.clearDisconnectedCredential(file, stored, { requireSameToken: true });
-    if (!cleared) throw new Error("The link changed while ending it. Check it with afile me before trying again.");
+    if (!cleared) throw new Error("The link changed while ending it. Check it with asecret me before trying again.");
     return { state: "credential_removed", provider_status: "unconfirmed" };
   }
   await core.clearDisconnectedCredential(file, stored);
@@ -140,7 +136,7 @@ export function describe(view, ask) {
       if (result.delivery_address_status === "accepted") return `${ask?.recipient ?? "The recipient"} accepted the address for order ${result.order_id}.`;
       if (result.order_status) return `Order ${result.order_id}: ${String(result.order_status).replaceAll("_", " ")}.`;
       if (result.owner_status === "ready") return "Your person finished setting up their details.";
-      if (result.detail_status === "saved") return "Your person saved it in aFile.";
+      if (result.detail_status === "saved") return "Your person saved it in aSecret.";
       return "Done.";
     case "declined":
       return "Your person declined.";
@@ -167,14 +163,14 @@ export const ASK_FORMS = ["address", "order-status", "setup", "form", "payment_m
 export async function startAsk(server, what, opts) {
   const idempotencyKey = opts.key ?? randomUUID();
   if (what === "address") {
-    if (!opts.to || !opts.order) throw new UsageError("Say where and which order: afile ask address --to <recipient> --order <id>");
+    if (!opts.to || !opts.order) throw new UsageError("Say where and which order: asecret ask address --to <recipient> --order <id>");
     return {
       view: await server.requestAddress({ recipient: opts.to, orderId: opts.order, reference: opts.reference, idempotencyKey }),
       ask: { what, operation: "orders.set_delivery_address", recipient: opts.to, order_id: opts.order },
     };
   }
   if (what === "order-status") {
-    if (!opts.to || !opts.order) throw new UsageError("Say where and which order: afile ask order-status --to <recipient> --order <id>");
+    if (!opts.to || !opts.order) throw new UsageError("Say where and which order: asecret ask order-status --to <recipient> --order <id>");
     return {
       view: await server.requestOrderStatus({ recipient: opts.to, orderId: opts.order, idempotencyKey }),
       ask: { what, operation: "orders.get_status", recipient: opts.to, order_id: opts.order },
@@ -189,14 +185,14 @@ export async function startAsk(server, what, opts) {
 }
 
 /**
- * Asks through the agent's own storage API (api.afile.sh), for an agent linked to its person with
+ * Asks through the agent's own storage API (api.asecret.sh), for an agent linked to its person with
  * a code: its storage token stands for the connection, and the person answers signed in at
- * afile.sh. The same calls as a self-hosted server's connection, for what the hosted API takes.
+ * asecret.sh. The same calls as a self-hosted server's connection, for what the hosted API takes.
  * @param {import("./api.js").Client} client
  */
 export function hostedServer(client) {
   const elsewhere = (/** @type {string} */ what) =>
-    new UsageError(`afile.sh doesn't take ${what} yet. Your person's own aFile server does: --server <origin>.`);
+    new UsageError(`asecret.sh doesn't take ${what} yet. Your person's own aSecret server does: --server <origin>.`);
   return {
     /** @param {{ idempotencyKey: string }} options */
     requestSetup: async ({ idempotencyKey }) => client.ask({ operation: "details.request_setup" }, idempotencyKey),
@@ -219,16 +215,16 @@ export function hostedServer(client) {
 }
 
 /**
- * The page a person opens without an ask, at afile.sh (from the API's link_url): a save page for a
+ * The page a person opens without an ask, at asecret.sh (from the API's link_url): a save page for a
  * kind of detail, or My details for setup. Not tracked.
  * @param {any} info the API's discovery @param {string} what
  */
 export function hostedLink(info, what) {
   const site = new URL(info.link_url).origin;
   if (what === "setup") return `${site}/details`;
-  if (what === "payment_method") throw new UsageError("afile.sh doesn't take payment methods yet. Your person's own aFile server does: --server <origin>.");
+  if (what === "payment_method") throw new UsageError("asecret.sh doesn't take payment methods yet. Your person's own aSecret server does: --server <origin>.");
   if (what === "address" || what === "order-status" || what === "form")
-    throw new UsageError(`ask ${what} needs your person's own aFile server: --server <origin>.`);
+    throw new UsageError(`ask ${what} needs your person's own aSecret server: --server <origin>.`);
   return `${site}/details/save/${what}`;
 }
 
@@ -241,6 +237,6 @@ export async function publicLink(origin, what, send) {
     if (!owner_setup_url) throw new Error("This server has no public setup link. Ask your person how they want to connect.");
     return owner_setup_url;
   }
-  if (what === "address" || what === "order-status") throw new UsageError(`ask ${what} needs a linked server, so your person can approve it. Link first: afile link`);
+  if (what === "address" || what === "order-status") throw new UsageError(`ask ${what} needs a linked server, so your person can approve it. Link first: asecret link`);
   return core.privateSaveLink(origin, what, options);
 }

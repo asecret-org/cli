@@ -27,7 +27,7 @@ export function registerServerTools(
     'request_use',
     {
       description:
-        'When an order needs a shipping address, request its use here. Show review_url so the owner can choose a saved address or add one privately in aFile. Resume the order only after check_request returns confirmed.',
+        'When an order needs a shipping address, request its use here. Show review_url so the owner can choose a saved address or add one privately in aSecret. Resume the order only after check_request returns confirmed.',
       inputSchema: z.strictObject({
         recipient: identifier,
         order_id: identifier,
@@ -111,7 +111,7 @@ export function registerServerTools(
     'website_form_link',
     {
       description:
-        'Get the owner’s public server link for completing a website form. Share it unchanged and explain the recipient and purpose. If id_number is true, explain why the organization needs the ID and let the owner select and approve it in aFile. Keep ID numbers out of chat. If membership_number is true, the owner can choose a saved membership on a compatible booking form. Keep the number out of chat. If document_upload is true, owners can send saved files from a compatible owner app. Never request file names, attachments or private values in chat. Wait for the owner to tell you the outcome.',
+        'Get the owner’s public server link for completing a website form. Share it unchanged and explain the recipient and purpose. If id_number is true, explain why the organization needs the ID and let the owner select and approve it in aSecret. Keep ID numbers out of chat. If membership_number is true, the owner can choose a saved membership on a compatible booking form. Keep the number out of chat. If document_upload is true, owners can send saved files from a compatible owner app. Never request file names, attachments or private values in chat. Wait for the owner to tell you the outcome.',
       inputSchema: z.strictObject({}),
       annotations: { readOnlyHint: true },
     },

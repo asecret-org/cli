@@ -1,29 +1,29 @@
-// Where this machine keeps the agent token aFile issued on connect.
+// Where this machine keeps the agent token aSecret issued on connect.
 // One entry per API, so a local development API never borrows the real token.
 
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 /**
- * A setting from the environment, always named `AFILE_<NAME>`. Empty when unset.
+ * A setting from the environment, always named `ASECRET_<NAME>`. Empty when unset.
  * @param {NodeJS.ProcessEnv} env
  * @param {string} name
  */
 export function setting(env, name) {
-  return env[`AFILE_${name}`]?.trim() || "";
+  return env[`ASECRET_${name}`]?.trim() || "";
 }
 
 /**
  * `server` holds the linked server's origin.
- * @typedef {{ agent_id: string, token: string, connected_at: string, keys?: { agent: string, receive_public?: string, receive_private?: string }, server?: string }} Credentials
+ * @typedef {{ agent_id: string, token: string, connected_at: string, keys?: { agent: string }, server?: string }} Credentials
  * @param {NodeJS.ProcessEnv} env
  * @param {string} home
  */
 export function configDir(env, home) {
   const chosen = setting(env, "CONFIG_DIR");
   if (chosen) return chosen;
-  if (process.platform === "win32" && env.APPDATA?.trim()) return join(env.APPDATA.trim(), "afile");
-  return join(env.XDG_CONFIG_HOME?.trim() || join(home, ".config"), "afile");
+  if (process.platform === "win32" && env.APPDATA?.trim()) return join(env.APPDATA.trim(), "asecret");
+  return join(env.XDG_CONFIG_HOME?.trim() || join(home, ".config"), "asecret");
 }
 
 /** @param {NodeJS.ProcessEnv} env @param {string} home */
@@ -55,9 +55,7 @@ async function writeAll(file, all) {
 export async function loadCredentials(file, api) {
   const entry = (await readAll(file))[api];
   if (!entry?.token) return null;
-  // 0.1 saved the linked server as `vault`. Read it as `server`; the next save writes the new name.
-  const { vault, ...rest } = /** @type {Credentials & { vault?: string }} */ (entry);
-  return vault && !rest.server ? { ...rest, server: vault } : rest;
+  return entry;
 }
 
 /** @param {string} file @param {string} api @param {Credentials} credentials */

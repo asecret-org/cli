@@ -1,22 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { frameItem, ITEM_TYPE } from "./core.js";
-// The aFile agent storage API, as described in spec/0.2/agent-storage.md.
+// The aSecret API for an agent's secrets, as described in spec/0.2/agent-secrets.md.
 
-export const DEFAULT_API = "https://api.afile.sh";
-export const DEFAULT_WEB = "https://afile.sh";
+export const DEFAULT_API = "https://api.asecret.sh";
+export const DEFAULT_WEB = "https://asecret.sh";
 
 /** What each refusal means, in the words the CLI uses when the API gives no detail. */
 const MEANING = /** @type {Record<string, string>} */ ({
-  invalid_request: "aFile could not use that request.",
-  invalid_token: "aFile did not accept this agent's token.",
+  invalid_request: "aSecret could not use that request.",
+  invalid_token: "aSecret did not accept this agent's token.",
   not_found: "Nothing with that id belongs to this agent.",
-  precondition_required: "aFile needs the item's current ETag for this change.",
-  precondition_failed: "The item changed since it was read.",
+  precondition_required: "aSecret needs the secret's current ETag for this change.",
+  precondition_failed: "The secret changed since it was read.",
   idempotency_conflict: "That --key was already used for a different write.",
-  item_too_large: "That is larger than one item can be.",
-  quota_exceeded: "This agent's storage is full.",
-  receive_key_missing: "This agent has no receive key at aFile.",
-  link_closed: "This link is closed, expired or used up.",
+  item_too_large: "A secret can be up to 64 KiB.",
+  quota_exceeded: "This agent's secrets fill its space at aSecret.",
   invalid_grant: "That server link is not live at this server.",
   not_linked: "This agent is not linked to a person yet.",
   recovery_off: "This agent's person hasn't turned on agent recovery.",
@@ -25,10 +23,8 @@ const MEANING = /** @type {Record<string, string>} */ ({
 
 /** What to do next, for the refusals that have one. */
 const NEXT = /** @type {Record<string, string>} */ ({
-  precondition_failed: "Read it again with afile show <item> before deciding whether to retry.",
-  quota_exceeded: "Delete items you no longer need: afile items",
-  receive_key_missing: "Run afile connect --restore with an exported key, or connect a new agent.",
-  link_closed: "Ask whoever sent it for a new link.",
+  precondition_failed: "It changed while this ran. Run the command again.",
+  quota_exceeded: "Delete secrets you no longer need: asecret list",
 });
 
 /** A refusal from the API, carrying its problem details. */
@@ -53,7 +49,7 @@ export class ApiError extends Error {
 /** An authenticated call with no token to send. */
 export class NotConnected extends Error {
   constructor() {
-    super("This agent is not connected to aFile yet.");
+    super("This agent is not connected to aSecret yet.");
   }
 }
 
@@ -68,7 +64,7 @@ export const base64url = (bytes) => Buffer.from(bytes.buffer, bytes.byteOffset, 
 /** @param {ClientOptions} options */
 export function createClient({ base, token = null, userAgent, fetch: send = globalThis.fetch }) {
   const root = base.replace(/\/+$/, "");
-  // Whether the API's last answer said this agent's person wants its key (afile-escrow: wanted).
+  // Whether the API's last answer said this agent's person wants its key (asecret-escrow: wanted).
   let escrowWanted = false;
 
   /**
@@ -86,7 +82,7 @@ export function createClient({ base, token = null, userAgent, fetch: send = glob
     const headers = {
       Accept: raw ? "application/octet-stream" : "application/json",
       "User-Agent": userAgent,
-      "afile-version": "0.2",
+      "asecret-version": "0.2",
       ...extra,
     };
     if (auth === "required" && !token) throw new NotConnected();
@@ -112,7 +108,7 @@ export function createClient({ base, token = null, userAgent, fetch: send = glob
       }
       throw new ApiError(response.status, problem, response.headers.get("retry-after"));
     }
-    if (auth && token && !origin) escrowWanted = response.headers.get("afile-escrow") === "wanted";
+    if (auth && token && !origin) escrowWanted = response.headers.get("asecret-escrow") === "wanted";
     if (raw) return new Uint8Array(await response.arrayBuffer());
     const text = await response.text();
     const data = text ? JSON.parse(text) : null;
@@ -137,19 +133,16 @@ export function createClient({ base, token = null, userAgent, fetch: send = glob
     get escrowWanted() {
       return escrowWanted;
     },
-    /** @param {string | undefined} receiveKey */
-    async register(receiveKey) {
-      const { agent, token } = await request("POST", "/v1/agents", { body: receiveKey ? { receive_key: receiveKey } : {} });
+    async register() {
+      const { agent, token } = await request("POST", "/v1/agents", { body: {} });
       return { ...agent, token };
     },
-    discovery: () => request("GET", "/.well-known/afile"),
+    discovery: () => request("GET", "/.well-known/asecret"),
     me: () => request("GET", "/v1/me", { auth: "required" }),
     /** A new token; the old one works until the new one is first used. */
     rotateToken: () => request("POST", "/v1/me/token", { auth: "required" }),
-    /** Delete this agent with every item and link it has. */
+    /** Delete this agent with every secret it has. */
     deleteAgent: () => request("DELETE", "/v1/me", { auth: "required" }),
-    /** @param {string} receiveKey */
-    setReceiveKey: (receiveKey) => request("PUT", "/v1/me/receive-key", { body: { receive_key: receiveKey }, auth: "required" }),
     /** @param {string} [cursor] @param {number} [limit] */
     items: (cursor, limit) => request("GET", "/v1/items", { query: { cursor, limit }, auth: "required" }),
     /** @param {string} item */
@@ -171,25 +164,17 @@ export function createClient({ base, token = null, userAgent, fetch: send = glob
     /** @param {string} item @param {string} etag */
     deleteItem: (item, etag) =>
       request("DELETE", `/v1/items/${id(item)}`, { headers: { "If-Match": etag }, auth: "required" }),
-    /** @param {string} item @param {Record<string, unknown>} fields @param {Uint8Array} content @param {string} [key] */
-    share: (item, fields, content, key) => postUpload(`/v1/items/${id(item)}/links`, fields, content, key),
-    /** @param {Record<string, unknown>} input @param {string} [key] */
-    receiveLink: (input, key) => post("/v1/receive-links", input, key),
-    /** @param {string} [cursor] @param {"open" | "all"} [state] */
-    links: (cursor, state) => request("GET", "/v1/links", { query: { cursor, state }, auth: "required" }),
-    /** @param {string} link */
-    closeLink: (link) => request("DELETE", `/v1/links/${id(link)}`, { auth: "required" }),
     /** @param {string} accessToken */
     linkPerson: (accessToken) => request("POST", "/v1/me/link", { body: { access_token: accessToken }, auth: "required" }),
     /** @param {string} escrow */
     setEscrow: (escrow) => request("PUT", "/v1/me/escrow", { body: { escrow }, auth: "required" }),
-    /** A code for this agent's person to approve at afile.sh, replacing one still waiting. */
+    /** A code for this agent's person to approve at asecret.sh, replacing one still waiting. */
     linkCode: () => request("POST", "/v1/me/link-code", { auth: "required" }),
     /** This agent's latest link code: waiting, approved, declined or expired. */
     linkCodeState: () => request("GET", "/v1/me/link-code", { auth: "required" }),
     unlinkPerson: () => request("DELETE", "/v1/me/link", { auth: "required" }),
     /**
-     * Ask the linked person (POST /v1/requests): save a detail, or set up aFile. The same key
+     * Ask the linked person (POST /v1/requests): save a detail, or set up aSecret. The same key
      * brings back the same ask. @param {Record<string, unknown>} body @param {string} key
      */
     ask: (body, key) => post("/v1/requests", body, key),
@@ -197,10 +182,6 @@ export function createClient({ base, token = null, userAgent, fetch: send = glob
     askStatus: (ask) => request("GET", `/v1/requests/${id(ask)}`, { auth: "required" }),
     /** Stop an ask that still waits. @param {string} ask */
     cancelAsk: (ask) => request("POST", `/v1/requests/${id(ask)}/cancel`, { auth: "required" }),
-    /** A share or receive link at any server, read without a token. @param {string} origin @param {string} link */
-    publicLink: (origin, link) => request("GET", `/v1/public/links/${id(link)}`, { origin }),
-    /** @param {string} origin @param {string} link */
-    publicContent: (origin, link) => request("GET", `/v1/public/links/${id(link)}/content`, { origin, raw: true }),
   };
 }
 

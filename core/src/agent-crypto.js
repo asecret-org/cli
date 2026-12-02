@@ -1,16 +1,16 @@
-// Encryption for agent storage. The same file runs in Node and in a browser: it uses only
-// WebCrypto and never touches the network. Every item gets its own AES-256-GCM key. The agent
-// key wraps that key, or, for a file someone sent through a receive link, an X25519 agreement
-// with the agent's receive key does. A share link carries its own key after the "#".
+// Encryption for an agent's secrets. The same file runs in Node and in a browser: it uses only
+// WebCrypto and never touches the network. Every secret gets its own AES-256-GCM key, which the
+// agent key wraps. The X25519 half (a "receive key" pair) seals bytes so only the holder of a
+// private key can open them: an agent's keys, sealed to its person's recovery key (the escrow).
 
 const subtle = globalThis.crypto.subtle;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-const KEY = 'afile-item-key/1';
-const META = 'afile-item-meta/1';
-const CONTENT = 'afile-item-content/1';
-const RECEIVE = 'afile-receive/1';
+const KEY = 'asecret-item-key/1';
+const META = 'asecret-item-meta/1';
+const CONTENT = 'asecret-item-content/1';
+const RECEIVE = 'asecret-receive/1';
 
 export function toBase64url(bytes) {
   let binary = '';
@@ -76,18 +76,13 @@ export async function sha256Hex(bytes) {
   return Array.from(hash, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-/** An X25519 key pair for receive links: the public key is shared, the private key stays here. */
+/** An X25519 key pair: the public key is shared, the private key stays here. A person's recovery key is one. */
 export async function newReceiveKeys() {
   const pair = await subtle.generateKey({ name: 'X25519' }, true, ['deriveBits']);
   return {
     public: toBase64url(new Uint8Array(await subtle.exportKey('raw', pair.publicKey))),
     private: toBase64url(new Uint8Array(await subtle.exportKey('pkcs8', pair.privateKey))),
   };
-}
-
-/** What a receive link carries after "#", so its page can tell the key is this agent's. */
-export async function fingerprint(publicKey) {
-  return toBase64url(new Uint8Array(await subtle.digest('SHA-256', fromBase64url(publicKey))));
 }
 
 async function agreedKey(privateKey, peerRaw, ephemeralRaw, recipientRaw) {
@@ -103,7 +98,7 @@ async function agreedKey(privateKey, peerRaw, ephemeralRaw, recipientRaw) {
   );
 }
 
-/** Wrap an item key so only the holder of the receive private key can open it. */
+/** Seal bytes (an item key, or an agent's keys for escrow) so only the holder of the private key can open them. */
 export async function sealToReceiveKey(publicKey, itemKey) {
   const recipient = fromBase64url(publicKey);
   if (recipient.length !== 32) throw new Error('Damaged receive key');
@@ -134,7 +129,8 @@ export async function wrapItemKey(agentKey, itemKey) {
 
 /**
  * The raw key of a stored item. `item.wrap` says how it was wrapped: "agent" with the agent key,
- * "receive" to the receive key. `keys` holds `agentKey`, `receivePrivate` and `receivePublic`.
+ * "receive" to an X25519 key (how an escrow opens). `keys` holds `agentKey`, or `receivePrivate`
+ * and `receivePublic`.
  */
 export async function itemKeyOf(item, keys) {
   const wrapped = fromBase64url(item.wrapped_key);
@@ -159,7 +155,7 @@ export async function openContent(itemKey, sealedBytes) {
   return open(itemKey, sealedBytes, CONTENT);
 }
 
-/** A new item: its own key, wrapped with the agent key, with sealed metadata and contents. */
+/** A new secret: its own key, wrapped with the agent key, with sealed metadata and value. */
 export async function sealItem(agentKey, meta, bytes) {
   const itemKey = randomBytes(32);
   return {
@@ -171,38 +167,11 @@ export async function sealItem(agentKey, meta, bytes) {
   };
 }
 
-/** A file sent through a receive link: sealed in the sender's browser, to the agent's receive key. */
-export async function sealForReceiver(receivePublic, meta, bytes) {
-  const itemKey = randomBytes(32);
-  return {
-    wrap: 'receive',
-    wrapped_key: await sealToReceiveKey(receivePublic, itemKey),
-    meta: await sealMeta(itemKey, meta),
-    content: await sealContent(itemKey, bytes),
-  };
-}
-
-/** A copy of one item under a fresh key for a share link. The key goes after "#" in the link. */
-export async function sealShare(meta, bytes) {
-  const key = randomBytes(32);
-  return {
-    key: toBase64url(key),
-    meta: await sealMeta(key, meta),
-    content: await sealContent(key, bytes),
-  };
-}
-
-export async function openShare(key, sealedMeta, sealedBytes) {
-  const raw = fromBase64url(key);
-  if (raw.length !== 32) throw new Error('This link is missing its key. Copy the whole link, including what follows #.');
-  return { meta: await openMeta(raw, sealedMeta), content: sealedBytes && (await openContent(raw, sealedBytes)) };
-}
-
 /**
  * An upload as raw bytes: a 4-byte big-endian length, that many bytes of JSON fields, then the
  * sealed contents. Servers stream the contents without decoding them, which keeps uploads cheap.
  */
-export const ITEM_TYPE = 'application/afile-item';
+export const ITEM_TYPE = 'application/asecret-item';
 
 export function frameItem(fields, content) {
   const head = encoder.encode(JSON.stringify(fields));
