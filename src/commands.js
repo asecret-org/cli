@@ -91,11 +91,15 @@ async function serverOf(ctx, opts) {
  * @param {Context} ctx @param {Options} opts
  */
 async function asksByCode(ctx, opts) {
-  if (serverFlag(opts) || (await ctx.credentials())?.server) return null;
-  const client = await ctx.client({ required: true });
+  if (serverFlag(opts)) return null;
+  const saved = await ctx.credentials();
+  if (saved?.server) return null;
+  // Discovery needs no token, so an agent linked only to its person's own server asks there.
+  const client = await ctx.client();
   const info = await client.discovery();
   const profiles = Array.isArray(info?.profiles) ? info.profiles : [];
   if (!profiles.includes("person-link") || !profiles.includes("agent-http")) return null;
+  if (!saved) throw new (await import("./api.js")).NotConnected();
   return { client, info, origin: new URL(ctx.api).origin };
 }
 

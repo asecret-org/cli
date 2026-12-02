@@ -327,6 +327,15 @@ test("the MCP server's ask tools go through asecret.sh once linked there", async
   assert.match((await tool("request_save", { detail_type: "payment_method" })).content[0].text, /asecret\.sh doesn't take payment methods yet/);
 });
 
+test("asks on asecret.sh need this agent connected first", async () => {
+  const api = fakeApi({ personLink: true });
+  const dir = await home();
+  const asked = await run(["ask", "email"], { fetch: api.fetch, home: dir });
+  assert.equal(asked.code, 1);
+  assert.match(asked.stderr, /not connected to aSecret yet/);
+  assert.equal(api.requests.filter((r) => r.path === "/v1/requests").length, 0);
+});
+
 test("a declined code says so and links nothing", async () => {
   const { api, cli, agent } = await linkable();
   api.person.decision = "declined";
