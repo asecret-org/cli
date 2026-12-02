@@ -1,40 +1,16 @@
 # Changelog
 
-## 0.3.0 (not yet published)
+## 0.1.0 (not yet published)
 
-- `asecret link` links this agent to its person at asecret.sh, with no server of their own. It prints an address and a code; the person opens it signed in with aGroup, checks the code and approves, and the command waits until they decide (Ctrl-C stops waiting; the code still works for 15 minutes). They then see and manage this agent's storage on asecret.sh. `--server <origin>` links to your person's own aSecret server, as before.
-- If the person turned on agent recovery, this agent seals its key to their recovery key and sends it, so they can read and recover its items in their browser. If they turn it on later, any command this agent runs sends the key once, quietly; if that fails the command still succeeds, with a note on stderr.
-- `asecret unlink` ends the link at asecret.sh, and deletes the copy of the key the person held.
-- `asecret me` says "linked on asecret.sh" and shows whether agent recovery is on.
-- Linked on asecret.sh, `asecret ask <type>` and `asecret ask setup` ask the person through api.asecret.sh with the agent's own token, and `asks`, `check` and `cancel` follow them there. The person answers at asecret.sh, signed in; the agent learns only "saved" or "ready". Unlinked, `ask` prints asecret.sh's save page. Payment methods, website forms and deliveries to merchants still need the person's own server (`--server`). The MCP server's ask tools work the same way.
-- The bundled skill is 0.3.0: it tells the agent how to link its user and ask them.
+First release of `@asecret/cli`. It continues the secret and person side of `@afile/cli` 0.3.0: on 2 December 2026 aFile split in two, and aFile now keeps files while aSecret keeps secrets and private details.
 
-## 0.2.1 (1 December 2026)
+- `asecret save NAME` keeps a secret, such as an API key, encrypted on this machine before it leaves, at api.asecret.sh or another aSecret server. The value comes only from standard input; in a terminal it is asked for without echo. Saving the same name again keeps a new version, and the one before is kept for 30 days. A secret can be up to 64 KiB, and its name is written like an environment variable's. `save` connects the agent first if needed.
+- `asecret list` shows names only. `asecret run --secret NAME -- <cmd>` sets each secret in that command's environment alone and prints nothing about it. `asecret get NAME` prints a value, with a warning on standard error, and writes exactly the value to a pipe; `--version <n>` reads an earlier one. `asecret delete NAME` removes a secret with its earlier versions. `secret` and `secrets` remain as other names for `save` and `list`.
+- `asecret link` links this agent to its person at asecret.sh with a code they approve, signed in with aGroup. They then see its secrets by name, never their values, and can delete them, pause the agent, unlink it or erase it. With agent recovery on, the agent seals its key to their recovery key, on linking or on its next command, so they can reveal and recover its secrets in their browser. `asecret unlink` ends the link, and `asecret me` shows the agent, its secrets, the link and recovery.
+- Once linked, `asecret ask <type>` and `asecret ask setup` ask the person through asecret.sh, and `asks`, `check` and `cancel` follow the asks there. The person decides in their browser; the agent learns only "saved" or "ready". Payment methods, website forms, deliveries to merchants, order status and `asecret recipients` need the person's own aSecret server, linked with `--server`.
+- `connect` (with `--restore`), `key --export`, `token --rotate`, `erase`, `logout`, `add`, `remove` and `instructions` are as in `@afile/cli`.
+- `asecret mcp` and `asecret-mcp` run a local MCP server with `list_secrets`, which gives names only, and the ask tools: `public_directory`, `request_use`, `request_setup`, `request_order_status`, `request_save`, `owner_setup_link`, `website_form_link`, `check_request` and `cancel_request`. No tool returns a secret's value.
+- Settings are `ASECRET_TOKEN`, `ASECRET_CONFIG_DIR` (default `~/.config/asecret`) and `ASECRET_API_URL`. Agent tokens start `ast_`, and requests send `asecret-version: 0.2`, the aSecret Protocol.
+- The bundled skill is `asecret` 0.1.0.
 
-- `asecret token --rotate` replaces this agent's token, for example if it leaked. The new token is saved first and the old one stops working on the new one's first use, so a lost reply never locks the agent out. The key doesn't change.
-- `asecret erase` deletes this agent at aSecret with every item, earlier version and link, then forgets it on this machine. It asks first; `--yes` skips the question.
-- `--key <uuid>` is listed only on the commands that take it: `save`, `secret`, `share`, `receive` and `ask`.
-- Removed code for releases that never shipped: the old command names, the `ASECRET_ACCESS_TOKEN` fallback, the newer-skill notice and the negative-number guard.
-
-## 0.2.0 (1 December 2026)
-
-Breaking: protocol draft 0.2, where a person's own aSecret server is called a server, not a vault.
-
-- `--vault <origin>` is now `--server <origin>`. `--vault` still works, hidden from help, for this release only.
-- `asecret mcp` runs the local MCP server over stdio (`claude mcp add asecret -- asecret mcp`), like `asecret-mcp`, which stays. The settings entry it used to print is now `asecret mcp --print --host <mcp|claude|gemini|opencode>`.
-- Asks send `details.save` and `details.request_setup`, and requests send `ASecret-Version: 0.2`.
-- The CLI keeps the linked server's origin as `server` in `credentials.json`, and links in a `servers` folder. Credentials and links saved by 0.1 under `vault` keep working.
-- Help and the README say plainly that `asecret link` and the `ask` commands need your person's own aSecret server; api.asecret.sh has no sign-in, so it doesn't link people or take asks.
-- The bundled skill is 0.2.0.
-- MIT License, held by "aSecret, part of aGroup" (it was Apache 2.0). The package author is "aSecret, part of aGroup".
-- `npm run lint` (Biome) and `npm run gate` (lint, type check, tests).
-- This changelog.
-
-## 0.1.1 (30 November 2026)
-
-- Help marks the commands that need your own aSecret server.
-- An agent's default name is "agent", not "assistant".
-
-## 0.1.0 (28 November 2026)
-
-- First release: encrypted storage, secrets, share and receive links, links to a person's aSecret server and asks, the skill and the MCP server.
+Not here: files, notes, share links and receive links (`items`, `show`, `update`, `search`, `share`, `receive`, `links` and `close`). They stay in `@afile/cli`. The hidden `--vault` flag is gone too. Secrets saved with `@afile/cli` stay at aFile; save them here again.
