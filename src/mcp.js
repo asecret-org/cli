@@ -102,6 +102,46 @@ export function storageServer({ env = process.env, home = homedir(), fetch: send
       return refuse(/** @type {Error} */ (error).message);
     }
   };
+  // Linking before the first ask, in two calls, since the person must see the link before approving
+  // it: the first shows a code; the next waits a while for their approval, then lets the ask go at
+  // once, while their page still waits to open it. A code still waiting is kept, not replaced, so
+  // calling again too soon never breaks the link the person has open.
+  const every = Math.min(Number(setting(env, "POLL_MS")) || 2000, 2000);
+  const LINK_WAIT_POLLS = 22;
+  /** @param {import("./api.js").Client} client @returns {Promise<ReturnType<typeof reply> | null>} null once linked */
+  async function linkFirst(client) {
+    /** @type {any} */
+    const latest = await client.linkCodeState().catch(() => null);
+    if (latest?.state === "waiting" && Date.parse(latest.expires_at) > Date.now()) {
+      let state = "waiting";
+      for (let poll = 0; state === "waiting" && poll < LINK_WAIT_POLLS && Date.parse(latest.expires_at) > Date.now(); poll++) {
+        await new Promise((done) => setTimeout(done, every));
+        state = await client.linkCodeState().then(
+          (/** @type {any} */ view) => (view.code === latest.code ? view.state : "replaced"),
+          () => "expired",
+        );
+      }
+      if (state === "declined") return refuse("Your person declined the link. Nothing changed. Tell them, and don't ask again unless they want you to.");
+      if (state === "waiting")
+        return reply({
+          step: "link",
+          url: latest.url,
+          code: latest.code,
+          expires_at: latest.expires_at,
+          say: "Your person hasn't approved you yet; the link still works. Call use_detail again to keep waiting.",
+        });
+    }
+    if ((await client.me()).linked) return null;
+    const code = await client.linkCode();
+    return reply({
+      step: "link",
+      url: code.url,
+      code: code.code,
+      expires_at: code.expires_at,
+      say: `Show your person this link; it shows the code ${code.code}. They approve you there, signed in to aSecret. Then call use_detail again with the same arguments: it waits for their approval, and the ask opens for them on the same page.`,
+    });
+  }
+
   // Using one of the person's details on asecret.sh: they share it in their browser, sealed to a key
   // made here for the ask; it arrives as one of this agent's secrets, for `asecret run`.
   const asksFile = join(dir, "asks.json");
@@ -109,7 +149,7 @@ export function storageServer({ env = process.env, home = homedir(), fetch: send
     "use_detail",
     {
       description:
-        "Ask your person to let you use one of their details (postal_address, email, phone, membership, secure_note, api_key, password, id_number, or card to pay for one purchase), for example to fill in a form. For a card, say in purpose what you are buying and where; it's kept for one asecret run, then deleted. Show them the returned link: they choose which one to share, in their browser. If you aren't linked to them yet, the link links you first and the ask follows. Then call check_detail until it's shared. It arrives encrypted for you alone and is kept as one of your secrets; no tool returns its value.",
+        "Ask your person to let you use one of their details (postal_address, email, phone, membership, secure_note, api_key, password, id_number, or card to pay for one purchase), for example to fill in a form. For a card, say in purpose what you are buying and where; it's kept for one asecret run, then deleted. Show them the returned link: they choose which one to share, in their browser. If you aren't linked to them yet, it returns step 'link' first: show that link, then call use_detail again, which waits for their approval and then asks. Then call check_detail until it's shared. It arrives encrypted for you alone and is kept as one of your secrets; no tool returns its value.",
       inputSchema: z.strictObject({
         detail_type: z.enum(["postal_address", "email", "phone", "membership", "secure_note", "api_key", "password", "id_number", "card"]),
         purpose: z.string().min(1).max(200).optional().describe("Why you need it, shown to your person: 'fill in the checkout at shop.example'"),
@@ -122,13 +162,8 @@ export function storageServer({ env = process.env, home = homedir(), fetch: send
         const me = await client.me();
         if (!me.linked) {
           if (!me.name) await client.rename(defaultName(AGENT_NAMES_FALLBACK(env))).catch(() => null);
-          const code = await client.linkCode();
-          return reply({
-            step: "link",
-            url: code.url,
-            code: code.code,
-            say: "Show your person this link. They approve you, signed in to aSecret. Then call use_detail again: the ask opens for them on the same page.",
-          });
+          const waiting = await linkFirst(client);
+          if (waiting) return waiting;
         }
         const pair = await core.newReceiveKeys();
         const view = await client.ask({ operation: "details.share", detail_type, public_key: pair.public, ...(purpose ? { purpose } : {}) }, crypto.randomUUID());

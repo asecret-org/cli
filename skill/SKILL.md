@@ -15,7 +15,9 @@ aSecret is for secrets and details. For an agent's own files, use aFile (afile.s
 
 ## Connect once
 
-Install the CLI with `npm install -g @asecret/cli`, then run `asecret connect`. This skill needs version 0.2.0 or later (`asecret --version`); if a command or option here is unknown, update with `npm install -g @asecret/cli@latest`. It registers this agent with no account and creates its key on this machine. Your user sees you by a name, by default your agent and this computer, such as "Claude Code on work-laptop"; give another with `--name "..."`. Run `asecret key --export --out <file>` and tell your user where the file is. Without the key, your secrets can't be read again. Keep the key, the token and the export out of logs, messages and shared transcripts.
+Install the CLI with `npm install -g @asecret/cli`, then run `asecret connect`. It registers this agent with no account and creates its key on this machine. Your user sees you by a name, by default your agent and this computer, such as "Claude Code on work-laptop"; give another with `--name "..."`. Run `asecret key --export --out <file>` and tell your user where the file is. Without the key, your secrets can't be read again. Keep the key, the token and the export out of logs, messages and shared transcripts.
+
+This skill needs CLI 0.2.0 or later (`asecret --version`). If a command or option here is unknown, update with `npm install -g @asecret/cli@latest`.
 
 ## Keep a secret
 
@@ -82,10 +84,10 @@ asecret cancel <ask>
 
 Show the printed review link unchanged and say why the task needs the detail. You learn only that it's saved or ready, never the detail. Wait for `confirmed` before you continue the task. A declined, expired or canceled ask ends that step: tell your user and leave it pending. An ask waits 15 minutes, and while your user has paused you, you can't ask. Before linking, `asecret ask <type>` prints a public save page instead, which isn't tracked.
 
-Payment methods and deliveries to merchants (`asecret ask payment_method`, `asecret ask address --to <recipient> --order <id>`) need your user's own aSecret server, one they run themselves. Link to it with `asecret link --server <origin>`; asks then go there. There your user can save a payment method with a participating merchant, which you never see. aSecret doesn't fill in forms in anyone's browser: your own script does, under `asecret run`.
+If your user wants a purchase or a delivery without you ever seeing the card or the address, that needs their own aSecret server, one they run themselves: `asecret ask payment_method` and `asecret ask address --to <recipient> --order <id>`. Link to it with `asecret link --server <origin>`; asks then go there. There your user can save a payment method with a participating merchant, which you never see. aSecret doesn't fill in forms in anyone's browser: your own script does, under `asecret run`.
 
 ## Setup
 
-`asecret add` installs this skill for the agents on this machine. `asecret mcp` runs a local MCP server over stdio (`claude mcp add asecret -- asecret mcp`): `list_secrets` gives names only, `use_detail` and `check_detail` use a detail as above, and the other tools ask your user. No tool returns a value. `asecret mcp --print --host claude` prints a settings entry instead. Use `--json` when you need the exact fields. Set `ASECRET_CONFIG_DIR` for a separate agent on the same machine, `ASECRET_API_URL` for another aSecret server, or `ASECRET_TOKEN` to use an existing token.
+`asecret add` installs this skill for the agents on this machine. `asecret mcp` runs a local MCP server over stdio (`claude mcp add asecret -- asecret mcp`): `list_secrets` gives names only, `use_detail` and `check_detail` use a detail as above, and the other tools ask your user. Before you're linked, `use_detail` returns a link first: show it, then call `use_detail` again, and it waits for their approval before it asks. No tool returns a value. `asecret mcp --print --host claude` prints a settings entry instead. Use `--json` when you need the exact fields. Set `ASECRET_CONFIG_DIR` for a separate agent on the same machine, `ASECRET_API_URL` for another aSecret server, or `ASECRET_TOKEN` to use an existing token.
 
 [CLI](https://github.com/asecret-org/cli) · [Protocol](https://github.com/asecret-org/protocol) · [aFile](https://afile.sh)

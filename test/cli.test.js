@@ -410,6 +410,35 @@ test("ask --use links first, then the shared detail arrives sealed to this agent
   assert.doesNotMatch(ran.stdout + ran.stderr, /Testville/);
 });
 
+test("use_detail over MCP links first, keeps the code while it waits, then the shared detail arrives as a secret", async () => {
+  const { api, dir } = await linkable();
+  const mcp = storageServer({ env: { ASECRET_API_URL: API, ASECRET_CONFIG_DIR: join(dir, "config"), ASECRET_POLL_MS: "1" }, home: dir, fetch: api.fetch });
+  const tool = async (/** @type {string} */ name, /** @type {any} */ args) => JSON.parse((await /** @type {any} */ (mcp)._registeredTools[name].handler(args, {})).content[0].text);
+  const codesMade = () => api.requests.filter((r) => r.path === "/v1/me/link-code" && r.method === "POST").length;
+  const args = { detail_type: "postal_address", purpose: "fill in the checkout at shop.example" };
+  const first = await tool("use_detail", args);
+  assert.equal(first.step, "link");
+  assert.match(first.url, /\/link\/[2-9A-HJKMNP-Z]{8}$/);
+  // Calling again before the person approves keeps the code they have open.
+  const again = await tool("use_detail", args);
+  assert.equal(again.step, "link");
+  assert.equal(again.code, first.code);
+  assert.equal(codesMade(), 1);
+  // Once they approve, the next call asks at once.
+  api.person.decision = "approved";
+  const asked = await tool("use_detail", args);
+  assert.ok(asked.request_id, JSON.stringify(asked));
+  assert.equal(codesMade(), 1);
+  const address = { street: "1 Test Street", city: "Testville", region: "", postal_code: "12345", country: "US" };
+  api.person.share = async (/** @type {any} */ ask) =>
+    core.sealToReceiveKey(ask.public_key, new TextEncoder().encode(JSON.stringify({ type: "postal_address", label: "Home", value: address })));
+  const shared = await tool("check_detail", { request_id: asked.request_id });
+  assert.equal(shared.state, "shared");
+  assert.equal(shared.secret, "POSTAL_ADDRESS");
+  assert.ok(shared.parts.includes("POSTAL_ADDRESS_CITY"));
+  assert.doesNotMatch(JSON.stringify(shared), /Testville/);
+});
+
 test("a declined code says so and links nothing", async () => {
   const { api, cli, agent } = await linkable();
   api.person.decision = "declined";
