@@ -31,7 +31,7 @@ export function storageServer({ env = process.env, home = homedir(), fetch: send
     const saved = await loadCredentials(credentialsFile(env, home), api);
     const token = setting(env, "TOKEN") || saved?.token;
     if (!token || !saved?.keys) throw new Error("This agent is not connected on this machine. Run asecret connect in a terminal first.");
-    return { client: createClient({ base: api, token, userAgent: agent, fetch: send }), keys: storage.keysOf(saved), saved };
+    return { client: createClient({ base: api, token, userAgent: agent, fetch: send, indexRoot: credentialsFile(env, home) + ".names" }), keys: storage.keysOf(saved), saved };
   }
 
   /** @param {(s: Awaited<ReturnType<typeof session>>) => Promise<any>} work */

@@ -294,11 +294,11 @@ export const commands = {
       if (!names.length) throw new UsageError("Say which secrets with --secret NAME.");
       if (!args.length) throw new UsageError("Give the command after --, for example: asecret run --secret NAME -- python agent.py");
       const client = await ctx.client({ required: true });
-      const all = await storage.secrets(client, await keys(ctx));
+      const agentKeys = await keys(ctx);
       /** @type {Record<string, string>} */
       const env = {};
       for (const name of names) {
-        const entry = all.find((e) => e.meta?.name === name);
+        const entry = await storage.find(client, agentKeys, name);
         if (!entry) throw new UsageError(`No secret named ${name}. Save it with: asecret save ${name}`);
         env[name] = new TextDecoder().decode((await storage.readSecret(client, entry)).bytes);
       }

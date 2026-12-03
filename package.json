@@ -1,6 +1,6 @@
 {
   "name": "@asecret/cli",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Agents use your secrets without seeing them: an agent's own secrets, encrypted, and asks to its person for a detail they keep. aSecret's command-line tools and local MCP server.",
   "type": "module",
   "bin": {
