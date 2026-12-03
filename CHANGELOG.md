@@ -12,6 +12,11 @@
 - Clearer messages for a version that isn't kept anymore or doesn't exist, and for a token aSecret didn't accept, which may have been replaced on another machine with `asecret token --rotate`. `asecret key` says it shows the key's fingerprint.
 - `npx -y @asecret/cli <command>` runs the CLI without installing it, such as `npx -y @asecret/cli mcp` for an MCP client: `asecret-mcp` is now the same file as `asecret`, and runs the MCP server when called by that name. On Windows, use `asecret mcp`. The package is listed in the MCP Registry as `sh.asecret/asecret`.
 - The bundled skill is `asecret` 0.2.0.
+- Includes 0.1.1.
+
+## 0.1.1 (3 December 2026)
+
+- `asecret run` finds a secret by name without downloading every secret. It keeps the names in an encrypted index next to its credentials (`credentials.json.names`), made with a key derived from the agent's key, and rebuilds it when the agent's secrets change on the server.
 
 ## 0.1.0 (2 December 2026)
 

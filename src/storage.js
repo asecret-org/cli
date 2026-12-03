@@ -1,6 +1,7 @@
 // What this agent keeps: its secrets, encrypted on the way in and decrypted on the way out. The API
 // only ever sees ciphertext; every name and value is sealed here first.
 
+import { idsNamed } from "./name-index.js";
 import * as core from "./core.js";
 import { UsageError } from "./errors.js";
 
@@ -67,7 +68,10 @@ export async function secrets(client, keys) {
 
 /** The secret with this name, or null. @param {import("./api.js").Client} client @param {Keys} keys @param {string} name */
 export async function find(client, keys, name) {
-  return (await secrets(client, keys)).find((entry) => entry.meta?.name === name) ?? null;
+  const [id] = await idsNamed(client, keys.agentKey, name, () => secrets(client, keys));
+  if (!id) return null;
+  const entry = await opened(await client.item(id), keys);
+  return entry.meta?.kind === "secret" && entry.meta.name === name ? entry : null;
 }
 
 /** The secret with this name, or a usage error that says how to save it. @param {import("./api.js").Client} client @param {Keys} keys @param {string} name */

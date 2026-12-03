@@ -410,12 +410,15 @@ export const commands = {
       if (!names.length) throw new UsageError("Say which secrets with --secret NAME.");
       if (!args.length) throw new UsageError("Give the command after --, for example: asecret run --secret NAME -- python agent.py");
       const client = await ctx.client({ required: true });
-      const all = await storage.secrets(client, await keys(ctx));
+      const agentKeys = await keys(ctx);
       /** @type {Record<string, string>} */
       const env = {};
+      /** @type {Map<string, NonNullable<Awaited<ReturnType<typeof storage.find>>>>} */
+      const found = new Map();
       for (const name of names) {
-        const entry = all.find((e) => e.meta?.name === name);
+        const entry = await storage.find(client, agentKeys, name);
         if (!entry) throw new UsageError(`No secret named ${name}. Save it with: asecret save ${name}`);
+        found.set(name, entry);
         env[name] = new TextDecoder().decode((await storage.readSecret(client, entry)).bytes);
         // A detail its person shared (an address) also comes as its parts: NAME_STREET, NAME_CITY…
         if (entry.meta?.type === "application/json" && entry.meta.note?.startsWith("detail:")) {
@@ -430,7 +433,7 @@ export const commands = {
       const code = await ctx.spawn(args[0], args.slice(1), env);
       // A card its person shared is for one command: it's gone once that command has run.
       for (const name of names) {
-        const entry = all.find((e) => e.meta?.name === name);
+        const entry = found.get(name);
         if (!entry?.meta?.note?.endsWith(";once")) continue;
         await client.deleteItem(entry.item.id, await currentETag(client, entry)).then(
           () => ctx.warn(`${name} was for one command, so it's deleted now.`),
