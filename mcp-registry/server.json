@@ -1,0 +1,23 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "sh.asecret/asecret",
+  "title": "aSecret",
+  "description": "Agents use your secrets without seeing them.",
+  "version": "0.2.0",
+  "websiteUrl": "https://asecret.sh",
+  "repository": { "url": "https://github.com/asecret-org/cli", "source": "github" },
+  "icons": [
+    { "src": "https://asecret.sh/brand/favicon.svg", "mimeType": "image/svg+xml", "sizes": ["any"] },
+    { "src": "https://asecret.sh/brand/icon-512.png", "mimeType": "image/png", "sizes": ["512x512"] }
+  ],
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@asecret/cli",
+      "version": "0.2.0",
+      "runtimeHint": "npx",
+      "transport": { "type": "stdio" },
+      "packageArguments": [{ "type": "positional", "value": "mcp" }]
+    }
+  ]
+}

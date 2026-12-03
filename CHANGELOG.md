@@ -10,6 +10,7 @@
 - Before the agent is connected, `asecret ask <type>` prints the public save link at once, with no tracking, and suggests `--use`.
 - Linking and recovery say what the person sees: the agent and how many secrets it keeps. The secrets' names and values are encrypted with the agent's key, so the person sees names, and can reveal and recover values, only with agent recovery on. The agent shares its key on its next command.
 - Clearer messages for a version that isn't kept anymore or doesn't exist, and for a token aSecret didn't accept, which may have been replaced on another machine with `asecret token --rotate`. `asecret key` says it shows the key's fingerprint.
+- `npx -y @asecret/cli <command>` runs the CLI without installing it, such as `npx -y @asecret/cli mcp` for an MCP client: `asecret-mcp` is now the same file as `asecret`, and runs the MCP server when called by that name. On Windows, use `asecret mcp`. The package is listed in the MCP Registry as `sh.asecret/asecret`.
 - The bundled skill is `asecret` 0.2.0.
 
 ## 0.1.0 (2 December 2026)

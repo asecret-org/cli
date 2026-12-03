@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { readFile, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import * as core from "../src/core.js";
 import { storageServer } from "../src/mcp.js";
 import { API, fakeApi, home, run } from "./helpers.js";
@@ -224,6 +226,27 @@ test("mcp prints a host entry for asecret-mcp; add installs the skill where agen
   assert.match(skill, /^---\nname: asecret\n/);
   const removed = await run(["remove", "--agent", "claude-code", "--yes"], { fetch: offline, home: dir });
   assert.match(removed.stdout, /Removed\./);
+});
+
+test("npx @asecret/cli finds one command, and the same file called asecret-mcp runs the MCP server", async () => {
+  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  assert.equal(new Set(Object.values(pkg.bin)).size, 1, "npx runs a package's command only when its commands share one file");
+  assert.equal(pkg.mcpName, "sh.asecret/asecret");
+  const dir = await home();
+  const file = fileURLToPath(new URL("../bin/asecret.js", import.meta.url));
+  await symlink(file, join(dir, "asecret-mcp"));
+  const env = { ...process.env, ASECRET_CONFIG_DIR: join(dir, "config"), ASECRET_API_URL: API };
+  const version = spawnSync(process.execPath, [file, "--version"], { env, encoding: "utf8" });
+  assert.equal(version.stdout.trim(), pkg.version);
+  const server = spawn(process.execPath, [join(dir, "asecret-mcp")], { env, stdio: ["pipe", "pipe", "inherit"] });
+  try {
+    const line = new Promise((done) => server.stdout.once("data", (chunk) => done(String(chunk))));
+    server.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } } })}\n`);
+    const reply = JSON.parse(/** @type {string} */ (await line).split("\n")[0]);
+    assert.equal(reply.result.serverInfo.name, "asecret");
+  } finally {
+    server.kill();
+  }
 });
 
 /** A connected agent whose API links people by code, as api.asecret.sh does. */
