@@ -956,7 +956,7 @@ export const commands = {
     about: [
       "It speaks MCP over stdin and stdout, with list_secrets (names only: no tool returns a value)",
       "and, once linked to your person, the tools that ask them for a detail. It uses the same token and",
-      "key as this CLI. asecret-mcp runs the same server.",
+      "key as this CLI. asecret-mcp runs the same server, except on Windows.",
       "For agents like Claude Code: claude mcp add asecret -- asecret mcp",
       "--print prints a settings entry instead, for Claude Code, Gemini CLI or OpenCode.",
       "For OpenCode it matches the installed version: mcp.asecret for 1.x, mcp.servers.asecret for 2.x.",
