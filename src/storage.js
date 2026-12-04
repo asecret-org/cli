@@ -88,6 +88,14 @@ export function checkSecretName(name) {
   return /** @type {string} */ (name);
 }
 
+/** Validate a value before storing it. @param {string} value */
+export function secretBytes(value) {
+  if (!value) throw new UsageError("The secret is empty. Nothing was saved.");
+  const bytes = new TextEncoder().encode(value);
+  if (bytes.length > MAX_SECRET) throw new UsageError(`A secret can be up to ${size(MAX_SECRET)}. Nothing was saved.`);
+  return bytes;
+}
+
 /** `512 B`, `1.2 KiB`, `3.4 MiB`. @param {number} bytes */
 export function size(bytes) {
   if (bytes < 1024) return `${bytes} B`;

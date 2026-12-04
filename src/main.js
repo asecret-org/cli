@@ -13,6 +13,7 @@ import { configDir, credentialsFile, forgetCredentials, loadCredentials, saveCre
 import { ServerError } from "./core.js";
 import { NotLinked } from "./errors.js";
 import { clean, palette } from "./output.js";
+import { promptSecret } from "./secret-popup.js";
 import { keyFingerprint, newKeys, shareKeys } from "./storage.js";
 
 export const VERSION = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
@@ -84,6 +85,8 @@ export function userAgent(env) {
  *   cwd?: string,
  *   home?: string,
  *   fetch?: typeof fetch,
+ *   platform?: NodeJS.Platform,
+ *   promptSecret?: typeof promptSecret,
  *   stdin?: NodeJS.ReadableStream & { isTTY?: boolean, setRawMode?: (on: boolean) => void },
  *   stdout?: NodeJS.WritableStream & { isTTY?: boolean, columns?: number },
  *   stderr?: NodeJS.WritableStream & { isTTY?: boolean },
@@ -185,7 +188,6 @@ export async function main(argv, io = {}) {
     skillWeb: setting(env, "WEB_URL").replace(/\/+$/, "") || DEFAULT_WEB,
     json: !!opts.json,
     interactive,
-    stdinIsTTY: !!stdin.isTTY,
     stdoutIsTTY: !!stdout.isTTY,
     pollMs: Number(setting(env, "POLL_MS")) || 3000,
     c,
@@ -202,19 +204,27 @@ export async function main(argv, io = {}) {
     warn: (line) => write(stderr, c.yellow(line)),
     printJson: (value) => write(stdout, JSON.stringify(value, null, 2)),
     writeBytes: (bytes) => stdout.write(bytes),
-    async readStdin() {
-      return new TextDecoder().decode(await ctx.readStdinBytes());
-    },
-    async readStdinBytes() {
-      /** @type {Buffer[]} */
-      const chunks = [];
-      for await (const chunk of stdin) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
-      const all = Buffer.concat(chunks);
-      return new Uint8Array(all.buffer, all.byteOffset, all.byteLength);
-    },
-    async askHidden(question) {
-      if (!stdin.isTTY) return ctx.readStdin();
-      stderr.write(question);
+    async readSecretValue(name, popup) {
+      const mac = (io.platform ?? process.platform) === "darwin";
+      if (popup && !mac) throw new UsageError("--popup requires macOS. Run asecret save in a terminal for a hidden prompt.");
+      if (popup || (mac && stdin.isTTY && !env.SSH_CONNECTION && !env.SSH_TTY && !env.SSH_CLIENT)) {
+        let value;
+        try {
+          value = await (io.promptSecret ?? promptSecret)(name, new URL(api).origin);
+        } catch (error) {
+          if (popup) throw error;
+          ctx.warn("The aSecret window is unavailable. Enter the value in this terminal.");
+        }
+        if (value === null) throw new Cancelled("Canceled. Nothing was saved.");
+        if (value !== undefined) return value;
+      }
+      if (!stdin.isTTY) {
+        /** @type {Buffer[]} */
+        const chunks = [];
+        for await (const chunk of stdin) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+        return new TextDecoder().decode(Buffer.concat(chunks)).replace(/\r?\n$/, "");
+      }
+      stderr.write(`Value for ${name}: `);
       stdin.setRawMode?.(true);
       let value = "";
       try {
@@ -347,13 +357,13 @@ export async function main(argv, io = {}) {
  * @typedef {{
  *   env: NodeJS.ProcessEnv, cwd: string, home: string, fetch: typeof fetch,
  *   api: string, configDir: string, asksFile: string, web: string | null, skillWeb: string,
- *   json: boolean, interactive: boolean, stdinIsTTY: boolean, stdoutIsTTY: boolean, pollMs: number,
+ *   json: boolean, interactive: boolean, stdoutIsTTY: boolean, pollMs: number,
  *   c: import("./output.js").Palette, width: number, userAgent: string, agentName: string,
  *   readonly tokenSource: string | null,
  *   tilde: (path: string) => string,
  *   out: (line?: string) => void, say: (line: string) => void, hint: (line: string) => void, warn: (line: string) => void,
  *   printJson: (value: unknown) => void, writeBytes: (bytes: Uint8Array) => void,
- *   readStdin: () => Promise<string>, readStdinBytes: () => Promise<Uint8Array>, askHidden: (question: string) => Promise<string>,
+ *   readSecretValue: (name: string, popup: boolean) => Promise<string>,
  *   confirm: (question: string, preferYes: boolean) => Promise<void>,
  *   spawn: (command: string, args: string[], env: Record<string, string>) => Promise<number>,
  *   credentials: () => Promise<any>,

@@ -40,7 +40,7 @@ export function fakeApi({ quota = 1024 * 1024 * 1024, maxItem = 64 * 1024, perso
     created_at: i.created_at, updated_at: i.updated_at, expires_at: i.expires_at ?? null,
   });
   const meView = (a) => ({
-    agent_id: a.id, created_at: a.created_at, quota_bytes: quota, used_bytes: used(a.id), max_item_bytes: maxItem,
+    agent_id: a.id, name: a.name ?? null, created_at: a.created_at, quota_bytes: quota, used_bytes: used(a.id), max_item_bytes: maxItem,
     items: [...items.values()].filter((i) => i.agent === a.id).length,
     linked: a.owner ? { server: "https://asecret.sh", connection_id: null, person_key: person.recoveryKey, escrow: !!a.escrow, linked_at: a.linked_at } : null,
   });
@@ -217,9 +217,9 @@ export async function home() {
 /**
  * Run the CLI as a test would type it.
  * @param {string[]} argv
- * @param {{ fetch: typeof fetch, home: string, cwd?: string, stdin?: string | Uint8Array, tty?: boolean, env?: Record<string, string>, spawn?: any }} io
+ * @param {{ fetch: typeof fetch, home: string, cwd?: string, stdin?: string | Uint8Array, tty?: boolean, env?: Record<string, string>, spawn?: any, platform?: NodeJS.Platform, promptSecret?: import("../src/main.js").IO["promptSecret"] }} io
  */
-export async function run(argv, { fetch, home, cwd, stdin, tty = false, env = {}, spawn }) {
+export async function run(argv, { fetch, home, cwd, stdin, tty = false, env = {}, spawn, platform, promptSecret }) {
   const out = new PassThrough();
   const err = new PassThrough();
   /** @type {Buffer[]} */
@@ -239,6 +239,8 @@ export async function run(argv, { fetch, home, cwd, stdin, tty = false, env = {}
     stdout: /** @type {any} */ (out),
     stderr: /** @type {any} */ (err),
     spawn,
+    platform,
+    promptSecret,
   });
   const bytes = Buffer.concat(outChunks);
   return { code, stdout: bytes.toString("utf8"), bytes, stderr: Buffer.concat(errChunks).toString("utf8") };

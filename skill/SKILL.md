@@ -21,7 +21,7 @@ This skill needs CLI 0.2.0 or later (`asecret --version`). If a command or optio
 
 ## Keep a secret
 
-A value goes in only through standard input, never on the command line or in chat:
+When a value is already available in the environment, pipe it to aSecret:
 
 ```sh
 printf %s "$OPENAI_API_KEY" | asecret save OPENAI_API_KEY
@@ -29,7 +29,9 @@ printf %s "$OPENAI_API_KEY" | asecret save OPENAI_API_KEY
 
 Name a secret the way an environment variable is named. Saving the same name again keeps a new version, and the one before stays for 30 days; `asecret list NAME` shows them. A secret can be up to 64 KiB.
 
-When your user wants to give you a secret, ask them to run `asecret save NAME` in a terminal on this machine themselves. It asks for the value without showing it. Never ask them to paste a value into chat. If they paste one anyway, don't repeat it, and suggest they replace it at its provider and save the new one themselves.
+When a task needs a secret, call the local MCP tool `request_secret` if available. Give the environment variable name and a short purpose, such as `GITHUB_TOKEN` and “Publish the release you requested.” A saved name returns `already_available`. For a missing name on a Mac, your user sees who is asking and why in a masked window. Continue on `saved` or `already_available`. Stop on `canceled`.
+
+For an explicit replacement, or if the tool is unavailable, on a Mac run `asecret save NAME --popup` if the installed CLI lists `--popup` in `asecret save --help`. The user pastes into the masked aSecret window and clicks Save. On other setups, ask them to run `asecret save NAME` in their terminal and enter the value in the hidden prompt. Never ask them to paste a value into chat. If they paste one anyway, don't repeat it, and suggest they replace it at its provider and save the new one themselves.
 
 ## Use a secret
 

@@ -55,7 +55,7 @@ test("connect makes a key here, saves it readable only by you, and says so once"
   assert.match(me.stdout, /Person\s+not linked \(asecret link\)/);
 });
 
-test("save takes the value from standard input only, and aSecret keeps only ciphertext", async () => {
+test("save accepts piped input, rejects positional values, and keeps only ciphertext", async () => {
   const { api, cli } = await agent();
   const value = `sk-test-${Math.random().toString(36).slice(2)}`;
   const saved = await cli(["save", "OPENAI_API_KEY"], { stdin: `${value}\n` });
@@ -69,7 +69,8 @@ test("save takes the value from standard input only, and aSecret keeps only ciph
 
   const onCommandLine = await cli(["save", "GITHUB_TOKEN", value]);
   assert.equal(onCommandLine.code, 2);
-  assert.match(onCommandLine.stderr, /standard input, never on the command line/);
+  assert.match(onCommandLine.stderr, /private prompt or standard input/);
+  assert.ok(!onCommandLine.stderr.includes(value));
   const badName = await cli(["save", "not a name"], { stdin: "x" });
   assert.equal(badName.code, 2);
   assert.match(badName.stderr, /the way an environment variable is named/);
@@ -80,6 +81,52 @@ test("save takes the value from standard input only, and aSecret keeps only ciph
   assert.equal(big.code, 2);
   assert.match(big.stderr, /A secret can be up to 64 KiB/);
   assert.equal(api.items.size, 1);
+});
+
+test("a Mac terminal and an agent can both save from the masked window", async () => {
+  const api = fakeApi();
+  const dir = await home();
+  const value = "  dummy-🔑-'$\\key  ";
+  const names = [];
+  const io = {
+    home: dir, fetch: api.fetch, platform: "darwin",
+    promptSecret: async (name, origin) => { names.push(name); assert.equal(origin, API); return value; },
+  };
+  const first = await run(["save", "TEST_KEY"], { ...io, tty: true });
+  const retry = await run(["save", "TEST_KEY", "--popup", "--json"], io);
+  assert.equal(first.code, 0, first.stderr);
+  assert.equal(retry.code, 0, retry.stderr);
+  assert.equal(JSON.parse(retry.stdout).version, 2);
+  assert.deepEqual(names, ["TEST_KEY", "TEST_KEY"]);
+  assert.ok(!(first.stdout + first.stderr + retry.stdout + retry.stderr).includes(value));
+  assert.equal((await run(["get", "TEST_KEY"], io)).stdout, value);
+  assert.ok(![...api.items.values()][0].content.includes(Buffer.from(value)));
+  const piped = await run(["save", "PIPE_KEY"], { ...io, stdin: "piped\n" });
+  assert.equal(piped.code, 0, piped.stderr);
+  assert.equal((await run(["get", "PIPE_KEY"], io)).stdout, "piped");
+  assert.equal(names.length, 2);
+});
+
+test("a canceled, empty, oversized or unavailable popup makes no API requests", async () => {
+  const api = fakeApi();
+  const dir = await home();
+  const args = ["save", "TEST_KEY", "--popup"];
+  const io = { home: dir, fetch: api.fetch, platform: "darwin" };
+  for (const [value, code] of [[null, 1], ["", 2], ["é".repeat(32769), 2]]) {
+    const result = await run(args, { ...io, promptSecret: async () => value });
+    assert.equal(result.code, code, result.stderr);
+  }
+  const unavailable = await run(args, { ...io, promptSecret: async () => { throw new Error("Window unavailable"); } });
+  assert.equal(unavailable.code, 1);
+  let opened = false;
+  const terminal = { ...io, tty: true, promptSecret: async () => { opened = true; return "unused"; } };
+  const linux = await run(args, { ...terminal, platform: "linux" });
+  assert.equal(linux.code, 2);
+  assert.match(linux.stderr, /requires macOS/);
+  const ssh = await run(["save", "TEST_KEY"], { ...terminal, env: { SSH_TTY: "/dev/ttys001" } });
+  assert.match(ssh.stderr, /Value for TEST_KEY/);
+  assert.equal(opened, false);
+  assert.equal(api.requests.length, 0);
 });
 
 test("list shows names only; secret and secrets still work as their old names", async () => {
@@ -210,6 +257,75 @@ test("the MCP server lists secret names and never returns a value", async () => 
   const listed = await /** @type {any} */ (mcp)._registeredTools.list_secrets.handler({}, {});
   assert.deepEqual(JSON.parse(listed.content[0].text), { names: ["STRIPE_KEY"], use: "asecret run --secret NAME -- <command>" });
   assert.ok(!listed.content[0].text.includes("sk_test_hidden"));
+});
+
+test("request_secret shows the registered name and purpose once, encrypts the value, and reuses it", async () => {
+  const api = fakeApi({ personLink: true });
+  const dir = await home();
+  const io = { home: dir, fetch: api.fetch, env: { ASECRET_API_URL: API, ASECRET_CONFIG_DIR: join(dir, "config") } };
+  assert.equal((await run(["connect", "--name", "Build bot"], io)).code, 0);
+  const dummy = "  dummy-request-value  ";
+  let windows = 0;
+  const mcp = storageServer({ ...io, platform: "darwin", promptSecret: async (name, origin, request) => {
+    windows++;
+    assert.equal(name, "GITHUB_TOKEN");
+    assert.equal(origin, API);
+    assert.equal(request.agent, "Build bot");
+    assert.equal(request.purpose, "Publish the release.");
+    return dummy;
+  } });
+  const args = { name: "GITHUB_TOKEN", purpose: "Publish\n the release." };
+  const context = { mcpReq: { signal: new AbortController().signal } };
+  const tool = mcp._registeredTools.request_secret;
+  assert.equal(tool.inputSchema.safeParse({ ...args, value: dummy }).success, false);
+  assert.equal(tool.inputSchema.safeParse({ ...args, purpose: " " }).success, false);
+  const results = await Promise.all([tool.handler(args, context), tool.handler(args, context)]);
+  assert.deepEqual(results.map(r => JSON.parse(r.content[0].text).state).sort(), ["already_available", "saved"]);
+  assert.equal(windows, 1);
+  const headless = storageServer({ ...io, platform: "linux", promptSecret: () => assert.fail("unexpected popup") });
+  const existing = await headless._registeredTools.request_secret.handler(args, context);
+  assert.deepEqual(JSON.parse(existing.content[0].text), { state: "already_available" });
+  const missing = await headless._registeredTools.request_secret.handler({ ...args, name: "MISSING" }, context);
+  assert.equal(missing.isError, true);
+  assert.match(missing.content[0].text, /asecret save MISSING/);
+  assert.ok(!api.requests.some(r => r.path.endsWith("/content")));
+  assert.ok(!api.requests.some(r => JSON.stringify(r.body ?? "").includes(dummy) || JSON.stringify(r.body ?? "").includes("Publish")));
+  assert.ok(!JSON.stringify(results).includes(dummy));
+  assert.equal(api.items.size, 1);
+  assert.equal([...api.items.values()][0].version, 1);
+  assert.equal((await run(["get", "GITHUB_TOKEN"], io)).stdout, dummy);
+});
+
+test("request_secret leaves storage alone on cancellation, invalid entry, or a conflicting local identity", async () => {
+  const { api, dir, cli } = await agent();
+  const env = { ASECRET_API_URL: API, ASECRET_CONFIG_DIR: join(dir, "config") };
+  const io = { env, home: dir, fetch: api.fetch, platform: "darwin" };
+  const args = { name: "APP_TOKEN", purpose: "Sync the calendar." };
+  const call = (promptSecret, signal = new AbortController().signal, options = {}) =>
+    storageServer({ ...io, ...options, promptSecret })._registeredTools.request_secret.handler(args, { mcpReq: { signal } });
+  const cancel = await call(async () => null);
+  assert.deepEqual(JSON.parse(cancel.content[0].text), { state: "canceled" });
+  const controller = new AbortController();
+  const aborted = await call(async () => { controller.abort(); return "discarded"; }, controller.signal);
+  assert.deepEqual(JSON.parse(aborted.content[0].text), { state: "canceled" });
+  for (const value of ["", "é".repeat(32769)]) {
+    const result = await call(async () => value);
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /Nothing was saved/);
+  }
+  await run(["connect"], { home: await home(), fetch: api.fetch });
+  const otherToken = [...api.agents.keys()][1];
+  const mismatch = await call(() => assert.fail("unexpected popup"), undefined, { env: { ...env, ASECRET_TOKEN: otherToken } });
+  assert.equal(mismatch.isError, true);
+  assert.match(mismatch.content[0].text, /different agent/);
+  assert.equal(api.items.size, 0);
+  const race = await call(async () => {
+    assert.equal((await cli(["save", "APP_TOKEN"], { stdin: "from-terminal" })).code, 0);
+    return "from-window";
+  });
+  assert.deepEqual(JSON.parse(race.content[0].text), { state: "already_available" });
+  assert.equal(api.items.size, 1);
+  assert.equal((await cli(["get", "APP_TOKEN"])).stdout, "from-terminal");
 });
 
 test("mcp prints a host entry for asecret-mcp; add installs the skill where agents read it", async () => {

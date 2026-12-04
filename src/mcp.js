@@ -14,6 +14,8 @@ import * as core from "./core.js";
 import { partName, receiveShared, secretNameOf } from "./commands.js";
 import { defaultName, detectAgent, userAgent, VERSION } from "./main.js";
 import { UsageError } from "./errors.js";
+import { clean } from "./output.js";
+import { promptSecret } from "./secret-popup.js";
 import * as storage from "./storage.js";
 import * as person from "./server.js";
 
@@ -28,12 +30,17 @@ const reply = (value) => ({ content: [{ type: /** @type {const} */ ("text"), tex
 /** @param {string} message */
 const refuse = (message) => ({ isError: true, content: [{ type: /** @type {const} */ ("text"), text: JSON.stringify({ error: message }) }] });
 
-/** @param {{ env?: NodeJS.ProcessEnv, home?: string, fetch?: typeof fetch }} [io] */
-export function storageServer({ env = process.env, home = homedir(), fetch: send = globalThis.fetch } = {}) {
+/** Keep each field on its own line in the native request window. @param {string} text */
+const singleLine = (text) => clean(text).replace(/\s+/gu, " ").trim();
+
+/** @param {{ env?: NodeJS.ProcessEnv, home?: string, fetch?: typeof fetch, platform?: string, promptSecret?: typeof promptSecret }} [io] */
+export function storageServer({ env = process.env, home = homedir(), fetch: send = globalThis.fetch, platform = process.platform, promptSecret: prompt = promptSecret } = {}) {
   const api = (setting(env, "API_URL") || DEFAULT_API).replace(/\/+$/, "");
   const dir = configDir(env, home);
   const agent = userAgent(env);
   const mcp = new McpServer({ name: "asecret", version: VERSION });
+  /** Requests for the same agent and name take turns checking and saving. @type {Map<string, Promise<void>>} */
+  const requests = new Map();
 
   async function session() {
     const saved = await loadCredentials(credentialsFile(env, home), api);
@@ -50,6 +57,50 @@ export function storageServer({ env = process.env, home = homedir(), fetch: send
       return refuse(/** @type {Error} */ (error).message);
     }
   };
+
+  mcp.registerTool(
+    "request_secret",
+    {
+      description: "Make a named secret available for this agent. If it is missing, open a masked window on the user's Mac showing the agent name and purpose. Returns only already_available, saved, or canceled. On canceled, stop asking. Use a saved secret with asecret run --secret NAME -- <command>.",
+      inputSchema: z.strictObject({
+        name: z.string().min(1).max(128).describe("Environment variable name, e.g. GITHUB_TOKEN"),
+        purpose: z.string().trim().min(1).max(200).describe("What you need the credential to do, e.g. publish the release you requested. Never include the credential."),
+      }),
+      annotations: { destructiveHint: false },
+    },
+    ({ name, purpose }, { mcpReq }) => run(async ({ client, keys, saved }) => {
+      storage.checkSecretName(name);
+      const reason = singleLine(purpose);
+      if (!reason) return refuse("Give a purpose to show in the aSecret window.");
+      const me = await client.me();
+      if (me.agent_id !== saved.agent_id) return refuse("The active token belongs to a different agent. Select the matching aSecret configuration.");
+      const id = JSON.stringify([saved.agent_id, name]);
+      const previous = requests.get(id) ?? Promise.resolve();
+      const signal = mcpReq.signal;
+      const result = previous.then(async () => {
+        if (signal.aborted) return "canceled";
+        if (await storage.find(client, keys, name)) return "already_available";
+        if (platform !== "darwin" || env.SSH_CONNECTION || env.SSH_TTY || env.SSH_CLIENT)
+          throw new UsageError(`A local Mac session is needed for the window. Ask your user to run asecret save ${name} in their terminal, then retry.`);
+        if (signal.aborted) return "canceled";
+        const value = await prompt(name, new URL(api).origin, { agent: singleLine(me.name).slice(0, 120) || me.agent_id, purpose: reason, signal });
+        if (value === null || signal.aborted) return "canceled";
+        const bytes = storage.secretBytes(value);
+        // The person might have saved it from another terminal while this window was open.
+        if (await storage.find(client, keys, name)) return "already_available";
+        if (signal.aborted) return "canceled";
+        await storage.saveSecret(client, keys, { name, bytes });
+        return "saved";
+      });
+      const done = result.then(() => {}, () => {});
+      requests.set(id, done);
+      try {
+        return reply({ state: await result });
+      } finally {
+        if (requests.get(id) === done) requests.delete(id);
+      }
+    }),
+  );
 
   mcp.registerTool(
     "list_secrets",

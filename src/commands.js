@@ -65,16 +65,6 @@ async function currentETag(client, entry, etag) {
   return etag ?? entry.item.etag ?? (await client.item(entry.item.id)).etag;
 }
 
-/** A secret's value from standard input: asked for without echo in a terminal, read from a pipe otherwise. @param {Context} ctx @param {string} name */
-async function valueFromStdin(ctx, name) {
-  const text = ctx.stdinIsTTY ? await ctx.askHidden(`Value for ${name}: `) : new TextDecoder().decode(await ctx.readStdinBytes());
-  const value = text.replace(/\r?\n$/, "");
-  if (!value) throw new UsageError("The secret is empty. Nothing was saved.");
-  const bytes = new TextEncoder().encode(value);
-  if (bytes.length > storage.MAX_SECRET) throw new UsageError(`A secret can be up to ${storage.size(storage.MAX_SECRET)}. Nothing was saved.`);
-  return bytes;
-}
-
 /** The server to ask: --server, the linked one, or the API's own. @param {Context} ctx @param {Options} opts */
 async function serverOf(ctx, opts) {
   if (serverFlag(opts)) return person.serverOrigin(serverFlag(opts));
@@ -301,19 +291,19 @@ export const commands = {
   save: {
     group: "Secrets",
     usage: "save <name>",
-    summary: "Save a secret from standard input",
+    summary: "Save a secret from a private prompt or standard input",
     about: [
-      "The value comes only from standard input, never from the command line, so it stays out of shell",
-      "history. In a terminal it is asked for without echo. It is encrypted on this machine before it",
-      "leaves: aSecret keeps only ciphertext. Saving the same name again keeps a new version, and the",
-      "one before is kept for 30 days. A secret can be up to 64 KiB. Connects this agent first if needed.",
+      "On a Mac, run this command in Terminal to paste the value in a masked window. An agent can",
+      "open the same window with --popup. Other terminals ask for the value with echo disabled.",
+      "You can also pipe in a value. aSecret encrypts it on this machine. Saving the same name",
+      "keeps a new version. A secret can be up to 64 KiB. Connects this agent first if needed.",
       'For example: printf %s "$OPENAI_API_KEY" | asecret save OPENAI_API_KEY',
     ],
-    options: keyOption,
+    options: { ...keyOption, popup: { type: "boolean", help: "Open the macOS secret-entry window, including from an agent" } },
     async run(ctx, args, opts) {
       const name = storage.checkSecretName(args[0]);
-      if (args.length > 1) throw new UsageError("Give the secret on standard input, never on the command line.");
-      const bytes = await valueFromStdin(ctx, name);
+      if (args.length > 1) throw new UsageError("Use the private prompt or standard input to enter the secret.");
+      const bytes = storage.secretBytes(await ctx.readSecretValue(name, !!opts.popup));
       const client = await ctx.client({ connect: true });
       const agentKeys = await keys(ctx);
       const existing = await storage.find(client, agentKeys, name);
